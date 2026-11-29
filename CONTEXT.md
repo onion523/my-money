@@ -166,7 +166,11 @@ _Avoid_: 雙步覆蓋 (two-step overwrite)、夾零截斷 (zero clamping)、已�
 針對信用卡帳戶，採行**讀寫分離與批次聚合原則**：僅於使用者手動點擊「校準」或發生信用卡收支／帳務異動（新增、編輯、刪除信用卡收支、機器人記帳、出帳作業）時，系統依據該卡之結帳日與實際最近一次手動出帳紀錄（`last_rollover_at`）執行**狀態自癒與未出帳淨額寫入校準**；而載入帳戶列表與查詢淨可用餘額時則維持**純唯讀批次聚合計算**（零資料庫寫入、無逐卡 N+1 迴圈）：
 1. **未經手動出帳之當期交易保護與自癒復原**：若當前日期已達或超過本期結帳日（$S_{\text{cutoff}}$），但該卡於本期結帳日當天或之後尚未執行過手動「出帳作業」（即 `last_rollover_at` 為空或早於 $S_{\text{cutoff}}$），則本期結帳週期（`date > S_prev`）仍屬於「待手動出帳之未出帳區間」，系統於校準時自動將該區間內曾被誤標為 `is_billed = 1` 之交易修復還原為 `is_billed = 0`（未出帳），絕不提前將 `date <= S_cutoff` 強制改為 `is_billed = 1`。
 2. **純粹未出帳淨額加總**：精準加總所有 `is_billed = 0` 之未出帳區間內「有效消費支出總額 － 刷退退款總額」（$$\max(0, \sum \text{未出帳消費} - \sum \text{未出帳刷退})$$），完全不扣減 `unbilled_offset` 還款紀錄以免溢扣上期繳卡費，並透過批次聚合即刻計算公私帳刷卡分流（`shared_debt` 與 `personal_debt`）。
-_Avoid_: 讀取帳戶列表或餘額時夾帶資料庫寫入與逐卡 N+1 迴圈 (side-effect DB writes or N+1 per-card queries during read requests)、結帳日當天未按出帳作業卻把未出帳強制歸零 (zeroing unbilled on statement day before manual rollover)、全額還款扣減 (full repayment deduction)、溢繳還款誤扣 (unbilled_offset deduction)
+3. **手動校準預覽彈窗與未出帳明細檢視（Reconcile Preview Modal）**：於信用卡卡片點擊「校準」時，採「先預覽、後確認」模式開啟**未出帳校準預覽彈窗**（純唯讀試算、零資料庫寫入，取代瀏覽器原生 confirm／alert），使用者確認檢視後點擊「確認校準」方寫入資料庫，點擊「取消／關閉」則不異動資料：
+   - **完整對帳摘要**：顯示「校準後未出帳淨額（筆數）」與校準前後差額對比（原帳面未出帳 vs 校準後未出帳；若已出帳待繳款亦會變動則一併提示；無差額且無待歸入歷史明細時標示「帳目一致，無差額」但仍保留「確認校準」按鈕供冪等重算）、「刷卡金額 vs 刷退折抵（含筆數）」以及「公私帳未出帳債務拆解」（家庭代墊公帳 vs 個人私帳，已由家庭報銷結清之公帳消費比照 ADR-0029 轉列個人私帳並標註筆數）。
+   - **透明分區純檢視清單**：主清單列出校準後仍維持未出帳之收支明細（含 `defer_to_next_statement = 1` 延至下期明細，依收支日期與建立時間由新到舊排列），比照出帳作業呈現分類圖示、日期、公私帳與報銷狀態徽章（`[公帳 · 待報銷]`、`[公帳 · 家庭已報銷]`、`[私帳]`）、`[延至下期]` 徽章、備註與金額，維持純檢視不提供延期切換按鈕（延期調整維持統一於出帳作業或收支明細編輯）。若該卡已設定結帳日且存在早於本期結算起始日、未勾選延至下期之歷史未結明細（`date <= prevStatementDate AND is_billed = 0 AND defer_to_next_statement = 0`），則另以提醒區塊清楚列出並標示「確認校準後將自動歸入已出帳」。
+   - **未設定結帳日與權限邊界**：未設定結帳日之信用卡亦可正常開啟預覽彈窗檢視所有未出帳收支明細（不顯示結帳週期條，亦無歷史待歸入區塊）；個人私卡僅限持卡人本人操作，家庭信用卡則全體成員皆可操作。
+_Avoid_: 讀取帳戶列表或餘額時夾帶資料庫寫入與逐卡 N+1 迴圈 (side-effect DB writes or N+1 per-card queries during read requests)、結帳日當天未按出帳作業卻把未出帳強制歸零 (zeroing unbilled on statement day before manual rollover)、全額還款扣減 (full repayment deduction)、溢繳還款誤扣 (unbilled_offset deduction)、無預覽明細直接黑盒子校準或使用原生 confirm 彈窗 (black-box reconcile via native confirm without unbilled list preview)
 
 **Two-Dimensional Credit Debt Matrix (信用卡雙層公私債務矩陣)**:
 將信用卡欠款在「出帳狀態維度（已出帳待繳 `balance` vs 未出帳累計 `unbilled`）」與「責任主體維度（家庭代墊公帳 `shared` vs 個人私帳 `personal`）」進行四維結構化拆解：

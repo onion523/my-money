@@ -1437,6 +1437,247 @@ export async function reconcileCreditCardUnbilled(db: D1Database, cardId: string
   };
 }
 
+// GET /accounts/:id/reconcile-preview — 信用卡未出帳校準預覽（純唯讀試算，零資料庫寫入）
+accounts.get('/:id/reconcile-preview', async (c) => {
+  await ensureAccountsSchema(c.env.DB);
+  const userId = c.get('userId');
+  const { memberUserIds } = await getUserHousehold(c.env.DB, userId);
+  const placeholders = memberUserIds.map(() => '?').join(',');
+  const id = c.req.param('id');
+
+  const card = await c.env.DB.prepare(
+    `SELECT id, name, balance, unbilled, statement_day, payment_due_day, last_rollover_at, is_joint, user_id
+     FROM accounts WHERE id = ? AND user_id IN (${placeholders}) AND type = 'credit_card'`
+  ).bind(id, ...memberUserIds).first<{
+    id: string;
+    name: string;
+    balance: number;
+    unbilled: number;
+    statement_day: number | null;
+    payment_due_day: number | null;
+    last_rollover_at?: string | null;
+    is_joint: number;
+    user_id: string;
+  }>();
+
+  if (!card) return c.json({ success: false, error: '信用卡不存在或無權限' }, 404);
+
+  // 權限檢查：個人信用卡校準預覽僅限持卡人本人操作
+  if ((card.is_joint === 0 || card.is_joint === null) && card.user_id !== userId) {
+    return c.json({ success: false, error: '權限不足：個人信用卡校準僅限持卡人本人操作' }, 403);
+  }
+
+  const hasStatementDay = Boolean(card.statement_day && card.statement_day >= 1 && card.statement_day <= 31);
+  const cycleInfo = hasStatementDay
+    ? getStatementCycleDates(card.statement_day, card.last_rollover_at)
+    : null;
+  const prevStatementDate = cycleInfo?.prevStatementDate || null;
+
+  const [txsRes, aggRes] = await c.env.DB.batch([
+    c.env.DB.prepare(`
+      SELECT id, amount, is_shared, type, category, note, date, defer_to_next_statement, is_billed, reimbursement_id, billed_statement_date
+      FROM transactions
+      WHERE account_id = ?
+        AND (is_billed = 0 OR defer_to_next_statement = 1)
+        AND category NOT IN ('信用卡還款', '內部轉帳', 'ATM提款', '公帳代墊報銷')
+      ORDER BY date DESC, created_at DESC
+    `).bind(id),
+    c.env.DB.prepare(`
+      WITH m AS (
+        SELECT MAX(CASE
+          WHEN category NOT IN ('信用卡還款', '內部轉帳', 'ATM提款', '公帳代墊報銷')
+            AND is_billed = 1 AND defer_to_next_statement = 0
+            AND TRIM(COALESCE(billed_statement_date, '')) != ''
+          THEN TRIM(billed_statement_date)
+        END) AS latest_stmt
+        FROM transactions
+        WHERE account_id = ?
+      )
+      SELECT
+        m.latest_stmt AS latest_stmt,
+        COALESCE(SUM(CASE
+          WHEN x.category NOT IN ('信用卡還款', '內部轉帳', 'ATM提款', '公帳代墊報銷')
+            AND x.is_billed = 1 AND x.defer_to_next_statement = 0 AND x.type = 'expense'
+          THEN x.amount END), 0) AS billed_exp,
+        COALESCE(SUM(CASE
+          WHEN x.category NOT IN ('信用卡還款', '內部轉帳', 'ATM提款', '公帳代墊報銷')
+            AND x.is_billed = 1 AND x.defer_to_next_statement = 0 AND x.type = 'income'
+          THEN x.amount END), 0) AS billed_ref,
+        COALESCE(SUM(CASE
+          WHEN x.category NOT IN ('信用卡還款', '內部轉帳', 'ATM提款', '公帳代墊報銷')
+            AND x.is_billed = 1 AND x.defer_to_next_statement = 0
+            AND m.latest_stmt IS NOT NULL AND TRIM(COALESCE(x.billed_statement_date, '')) = m.latest_stmt
+            AND x.type = 'expense'
+          THEN x.amount END), 0) AS stmt_exp,
+        COALESCE(SUM(CASE
+          WHEN x.category NOT IN ('信用卡還款', '內部轉帳', 'ATM提款', '公帳代墊報銷')
+            AND x.is_billed = 1 AND x.defer_to_next_statement = 0
+            AND m.latest_stmt IS NOT NULL AND TRIM(COALESCE(x.billed_statement_date, '')) = m.latest_stmt
+            AND x.type = 'income'
+          THEN x.amount END), 0) AS stmt_ref,
+        COALESCE(SUM(CASE
+          WHEN x.category = '信用卡還款' AND x.type = 'income' AND x.is_billed = 1
+          THEN MAX(0, x.amount - MIN(x.amount, COALESCE(x.unbilled_offset, 0))) END), 0) AS sealed_repay,
+        COALESCE(SUM(CASE
+          WHEN x.category = '信用卡還款' AND x.type = 'income' AND x.is_billed = 0
+          THEN MAX(0, x.amount - MIN(x.amount, COALESCE(x.unbilled_offset, 0))) END), 0) AS active_repay
+      FROM m
+      LEFT JOIN transactions x ON x.account_id = ?
+    `).bind(id, id),
+  ]);
+
+  const allUnbilledCandidates = (txsRes.results || []) as Array<{
+    id: string;
+    amount: number;
+    is_shared: number;
+    type: string;
+    category: string;
+    note: string | null;
+    date: string;
+    defer_to_next_statement: number;
+    is_billed: number;
+    reimbursement_id: string | null;
+    billed_statement_date?: string | null;
+  }>;
+
+  const priorToSettleTransactions: typeof allUnbilledCandidates = [];
+  const unbilledTransactions: typeof allUnbilledCandidates = [];
+
+  for (const tx of allUnbilledCandidates) {
+    const isPriorNonDeferred = Boolean(
+      prevStatementDate &&
+      tx.date <= prevStatementDate &&
+      Number(tx.is_billed) === 0 &&
+      Number(tx.defer_to_next_statement) === 0
+    );
+    if (isPriorNonDeferred) {
+      priorToSettleTransactions.push(tx);
+    } else {
+      unbilledTransactions.push(tx);
+    }
+  }
+
+  const {
+    totalExpense,
+    totalRefund,
+    netRolledAmount: projectedUnbilled,
+    sharedDebt: unbilledSharedDebt,
+    personalDebt: unbilledPersonalDebt,
+  } = calculateRolloverDebtBreakdown(unbilledTransactions);
+
+  const expenseCount = unbilledTransactions.filter(t => t.type === 'expense').length;
+  const refundCount = unbilledTransactions.filter(t => t.type === 'income').length;
+  const deferredCount = unbilledTransactions.filter(t => Number(t.defer_to_next_statement) === 1).length;
+  const reimbursedSharedCount = unbilledTransactions.filter(
+    t => t.type === 'expense' && Number(t.is_shared) === 1 && t.reimbursement_id && String(t.reimbursement_id).trim() !== ''
+  ).length;
+
+  // 試算校準後之已出帳待繳款（與 recalculateCardBalances + ADR-0043 / ADR-0045 完全一致）
+  const aggRow = aggRes.results?.[0] as {
+    latest_stmt: string | null;
+    billed_exp: number;
+    billed_ref: number;
+    stmt_exp: number;
+    stmt_ref: number;
+    sealed_repay: number;
+    active_repay: number;
+  } | undefined;
+
+  const billedExp = Number(aggRow?.billed_exp || 0);
+  const billedRef = Number(aggRow?.billed_ref || 0);
+  const stmtExp = Number(aggRow?.stmt_exp || 0);
+  const stmtRef = Number(aggRow?.stmt_ref || 0);
+  const sealedRepay = Number(aggRow?.sealed_repay || 0);
+  const activeRepay = Number(aggRow?.active_repay || 0);
+  const existingLatestStmt = aggRow?.latest_stmt || null;
+
+  const priorSettleExp = priorToSettleTransactions
+    .filter(t => t.type === 'expense')
+    .reduce((s, t) => s + Number(t.amount || 0), 0);
+  const priorSettleRef = priorToSettleTransactions
+    .filter(t => t.type === 'income')
+    .reduce((s, t) => s + Number(t.amount || 0), 0);
+  const priorSettleNet = priorSettleExp - priorSettleRef;
+
+  const newBilledExp = billedExp + priorSettleExp;
+  const newBilledRef = billedRef + priorSettleRef;
+
+  let effectiveLatestStmt = existingLatestStmt;
+  if (priorToSettleTransactions.length > 0 && prevStatementDate) {
+    if (!effectiveLatestStmt || prevStatementDate > effectiveLatestStmt) {
+      effectiveLatestStmt = prevStatementDate;
+    }
+  }
+
+  let projectedBalance = 0;
+  if (effectiveLatestStmt) {
+    let newStmtExp = stmtExp;
+    let newStmtRef = stmtRef;
+    if (priorToSettleTransactions.length > 0 && prevStatementDate) {
+      if (effectiveLatestStmt === existingLatestStmt) {
+        if (prevStatementDate === effectiveLatestStmt) {
+          newStmtExp = stmtExp + priorSettleExp;
+          newStmtRef = stmtRef + priorSettleRef;
+        }
+      } else {
+        newStmtExp = priorSettleExp;
+        newStmtRef = priorSettleRef;
+      }
+    }
+    const priorNetBilled = (newBilledExp - newStmtExp) - (newBilledRef - newStmtRef);
+    const priorUnpaid = Math.max(0, priorNetBilled - sealedRepay);
+    const stmtNetBilled = Math.max(0, newStmtExp - newStmtRef);
+    projectedBalance = Math.max(0, priorUnpaid + stmtNetBilled - activeRepay);
+  } else {
+    projectedBalance = Math.max(0, newBilledExp - newBilledRef - (sealedRepay + activeRepay));
+  }
+
+  const currentUnbilled = Number(card.unbilled || 0);
+  const currentBalance = Number(card.balance || 0);
+  const unbilledDiff = projectedUnbilled - currentUnbilled;
+  const balanceDiff = projectedBalance - currentBalance;
+  const hasChanges = unbilledDiff !== 0 || balanceDiff !== 0 || priorToSettleTransactions.length > 0;
+
+  return c.json({
+    success: true,
+    data: {
+      card: {
+        id: card.id,
+        name: card.name,
+        statement_day: card.statement_day,
+        payment_due_day: card.payment_due_day,
+        balance: currentBalance,
+        unbilled: currentUnbilled,
+      },
+      hasStatementDay,
+      startDate: cycleInfo?.startDate || null,
+      endDate: cycleInfo?.endDate || null,
+      statementDate: cycleInfo?.statementDate || null,
+      prevStatementDate,
+      displayText: cycleInfo?.displayText || null,
+      currentUnbilled,
+      projectedUnbilled,
+      unbilledDiff,
+      currentBalance,
+      projectedBalance,
+      balanceDiff,
+      hasChanges,
+      totalExpense,
+      totalRefund,
+      expenseCount,
+      refundCount,
+      deferredCount,
+      unbilledSharedDebt,
+      unbilledPersonalDebt,
+      reimbursedSharedCount,
+      priorSettleCount: priorToSettleTransactions.length,
+      priorSettleNet,
+      unbilledTransactions,
+      priorToSettleTransactions,
+    },
+  });
+});
+
 // POST /accounts/:id/reconcile — 信用卡未出帳自動校準
 accounts.post('/:id/reconcile', async (c) => {
   await ensureAccountsSchema(c.env.DB);

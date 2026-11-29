@@ -230,6 +230,63 @@ export const accountsApi = {
     prevStatementDate: string;
     message: string;
   }>(`/accounts/${id}/rollover-statement`, { deferredTxIds }),
+  reconcilePreview: (id: string) => get<{
+    card: {
+      id: string;
+      name: string;
+      statement_day: number | null;
+      payment_due_day: number | null;
+      balance: number;
+      unbilled: number;
+    };
+    hasStatementDay: boolean;
+    startDate: string | null;
+    endDate: string | null;
+    statementDate: string | null;
+    prevStatementDate: string | null;
+    displayText: string | null;
+    currentUnbilled: number;
+    projectedUnbilled: number;
+    unbilledDiff: number;
+    currentBalance: number;
+    projectedBalance: number;
+    balanceDiff: number;
+    hasChanges: boolean;
+    totalExpense: number;
+    totalRefund: number;
+    expenseCount: number;
+    refundCount: number;
+    deferredCount: number;
+    unbilledSharedDebt: number;
+    unbilledPersonalDebt: number;
+    reimbursedSharedCount: number;
+    priorSettleCount: number;
+    priorSettleNet: number;
+    unbilledTransactions: Array<{
+      id: string;
+      amount: number;
+      is_shared: number;
+      type: string;
+      category: string;
+      note: string | null;
+      date: string;
+      defer_to_next_statement: number;
+      is_billed: number;
+      reimbursement_id?: string | null;
+    }>;
+    priorToSettleTransactions: Array<{
+      id: string;
+      amount: number;
+      is_shared: number;
+      type: string;
+      category: string;
+      note: string | null;
+      date: string;
+      defer_to_next_statement: number;
+      is_billed: number;
+      reimbursement_id?: string | null;
+    }>;
+  }>(`/accounts/${id}/reconcile-preview`),
   reconcileCreditCard: (id: string) => post<{ id: string; name: string; balance: number; unbilled: number; shared_debt: number; personal_debt: number; message: string }>(`/accounts/${id}/reconcile`),
   payCreditCard: (body: {
     bank_account_id: string;

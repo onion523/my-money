@@ -243,21 +243,41 @@ export default function Accounts() {
     }
   }
 
-  const [reconcilingCardId, setReconcilingCardId] = useState<string | null>(null)
+  // 未出帳校準預覽 Modal
+  const [reconcileModalCard, setReconcileModalCard] = useState<Account | null>(null)
+  const [reconcilePreview, setReconcilePreview] = useState<any | null>(null)
+  const [reconcileLoading, setReconcileLoading] = useState(false)
+  const [reconcileSubmitting, setReconcileSubmitting] = useState(false)
+  const [reconcileError, setReconcileError] = useState('')
 
-  const handleReconcile = async (card: Account) => {
-    if (!window.confirm(`確定要依據「${card.name}」的當期消費明細，自動校準未出帳金額嗎？`)) {
-      return
-    }
-    setReconcilingCardId(card.id)
+  const handleOpenReconcile = async (card: Account) => {
+    setReconcileModalCard(card)
+    setReconcileLoading(true)
+    setReconcileError('')
+    setReconcilePreview(null)
     try {
-      const res = await accountsApi.reconcileCreditCard(card.id)
-      alert(res.message || '校準成功！')
+      const res = await accountsApi.reconcilePreview(card.id)
+      setReconcilePreview(res)
+    } catch (err: any) {
+      setReconcileError(err.message || '載入未出帳校準預覽失敗')
+    } finally {
+      setReconcileLoading(false)
+    }
+  }
+
+  const handleConfirmReconcile = async () => {
+    if (!reconcileModalCard) return
+    setReconcileSubmitting(true)
+    setReconcileError('')
+    try {
+      await accountsApi.reconcileCreditCard(reconcileModalCard.id)
+      setReconcileModalCard(null)
+      setReconcilePreview(null)
       loadData()
     } catch (err: any) {
-      alert(err.message || '校準失敗')
+      setReconcileError(err.message || '校準失敗')
     } finally {
-      setReconcilingCardId(null)
+      setReconcileSubmitting(false)
     }
   }
 
@@ -1261,11 +1281,10 @@ export default function Accounts() {
                               <button
                                 id={`btn-reconcile-${card.id}`}
                                 className="btn btn-xs btn-secondary cc-sub-action-btn"
-                                title="依當前消費紀錄自動校準未出帳金額"
-                                onClick={() => handleReconcile(card)}
-                                disabled={reconcilingCardId === card.id}
+                                title="檢視未出帳收支明細並校準未出帳金額"
+                                onClick={() => handleOpenReconcile(card)}
                               >
-                                {reconcilingCardId === card.id ? '校準中...' : <><RefreshCw size={12} /> 校準</>}
+                                <RefreshCw size={12} /> 校準
                               </button>
                               {(card.statement_day || unbilled > 0 || billed > 0) && (
                                 <button
@@ -2496,6 +2515,409 @@ export default function Accounts() {
           ) : (
             <div style={{ textAlign: 'center', padding: '30px 0', color: 'var(--text-secondary)' }}>
               無法取得出帳預覽資料
+            </div>
+          )}
+        </Modal>
+      )}
+
+      {/* 未出帳校準預覽 Modal */}
+      {reconcileModalCard && (
+        <Modal
+          maxWidth={720}
+          onClose={() => {
+            if (!reconcileSubmitting) {
+              setReconcileModalCard(null)
+              setReconcilePreview(null)
+            }
+          }}
+          title={`未出帳校準預覽 — ${reconcileModalCard.name}`}
+        >
+          {reconcileError && (
+            <div className="alert alert-danger" style={{ marginBottom: 14 }}>
+              {reconcileError}
+            </div>
+          )}
+
+          {reconcileLoading ? (
+            <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-secondary)' }}>
+              <RefreshCw size={24} className="spin" style={{ marginBottom: 8, display: 'inline-block' }} />
+              <div>正在試算未出帳消費與刷退明細...</div>
+            </div>
+          ) : reconcilePreview ? (
+            <div>
+              {/* 結算週期參考條（僅有設定結帳日時顯示） */}
+              {reconcilePreview.hasStatementDay && (
+                <div
+                  style={{
+                    background: 'rgba(59, 130, 246, 0.08)',
+                    border: '1px solid rgba(59, 130, 246, 0.2)',
+                    borderRadius: 8,
+                    padding: '10px 14px',
+                    marginBottom: 16,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: 8,
+                  }}
+                >
+                  <div className="flex items-center gap-xs" style={{ fontSize: '0.86rem', color: 'var(--color-blue-text)', fontWeight: 600, flexWrap: 'wrap' }}>
+                    <Calendar size={16} />
+                    <span>
+                      參考結算區間：{reconcilePreview.displayText || `${reconcilePreview.startDate} ～ ${reconcilePreview.endDate}`}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                    每月 {reconcileModalCard.statement_day || '--'} 號結帳 · {reconcileModalCard.payment_due_day || '--'} 號繳款
+                  </div>
+                </div>
+              )}
+
+              {(() => {
+                const unbilledTxs = reconcilePreview.unbilledTransactions || []
+                const priorSettleTxs = reconcilePreview.priorToSettleTransactions || []
+                const unbilledDiff = Number(reconcilePreview.unbilledDiff || 0)
+                const balanceDiff = Number(reconcilePreview.balanceDiff || 0)
+                const hasChanges = Boolean(reconcilePreview.hasChanges)
+
+                const renderTxRow = (t: any, variant: 'unbilled' | 'priorSettle') => {
+                  const isExpense = t.type === 'expense'
+                  const isDeferred = Number(t.defer_to_next_statement) === 1
+                  return (
+                    <div
+                      key={t.id}
+                      className="rollover-tx-item"
+                      style={{
+                        padding: '8px 6px',
+                        borderBottom: '1px solid var(--border-color-2)',
+                        background: variant === 'priorSettle'
+                          ? 'rgba(245, 158, 11, 0.06)'
+                          : isDeferred
+                          ? 'rgba(99, 102, 241, 0.05)'
+                          : 'transparent',
+                        borderRadius: 6,
+                      }}
+                    >
+                      <div className="rollover-tx-main flex items-center gap-xs">
+                        <div style={{ color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', flexShrink: 0 }}>
+                          <CategoryIcon category={t.category || '其他'} size={15} />
+                        </div>
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div className="flex items-center gap-xs" style={{ flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: '0.82rem', fontWeight: 600 }}>
+                              {t.category || '消費'}
+                            </span>
+                            <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                              {t.date}
+                            </span>
+                            {Number(t.is_shared) === 1 ? (
+                              t.reimbursement_id && String(t.reimbursement_id).trim() !== '' ? (
+                                <span
+                                  className="badge"
+                                  style={{
+                                    fontSize: '0.7rem',
+                                    padding: '1px 5px',
+                                    background: 'rgba(16, 185, 129, 0.14)',
+                                    color: 'var(--color-success)',
+                                    border: '1px solid rgba(16, 185, 129, 0.3)',
+                                    fontWeight: 600,
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 2,
+                                  }}
+                                  title="家庭共同基金已完成撥款報銷，出帳由持卡人自負向發卡機構繳費"
+                                >
+                                  <CheckCircle2 size={10} />
+                                  公帳 · 家庭已報銷
+                                </span>
+                              ) : (
+                                <span
+                                  className="badge badge-primary"
+                                  style={{ fontSize: '0.7rem', padding: '1px 5px', display: 'inline-flex', alignItems: 'center', gap: 2 }}
+                                  title="家庭公帳代墊款，待向共同基金報銷"
+                                >
+                                  <Home size={10} />
+                                  公帳 · 待報銷
+                                </span>
+                              )
+                            ) : (
+                              <span className="badge badge-secondary" style={{ fontSize: '0.7rem', padding: '1px 5px', display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                                <Lock size={10} />
+                                私帳
+                              </span>
+                            )}
+                            {isDeferred && (
+                              <span
+                                className="badge"
+                                style={{
+                                  fontSize: '0.7rem',
+                                  padding: '1px 5px',
+                                  background: 'rgba(245, 158, 11, 0.16)',
+                                  color: 'var(--color-amber-text)',
+                                  fontWeight: 600,
+                                  border: '1px solid rgba(245, 158, 11, 0.32)',
+                                }}
+                              >
+                                延至下期
+                              </span>
+                            )}
+                            {variant === 'priorSettle' && (
+                              <span
+                                className="badge"
+                                style={{
+                                  fontSize: '0.7rem',
+                                  padding: '1px 5px',
+                                  background: 'rgba(245, 158, 11, 0.18)',
+                                  color: 'var(--color-amber-text)',
+                                  fontWeight: 600,
+                                  border: '1px solid rgba(245, 158, 11, 0.38)',
+                                }}
+                              >
+                                將歸入已出帳
+                              </span>
+                            )}
+                          </div>
+                          {t.note && (
+                            <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', wordBreak: 'break-word', lineHeight: 1.35, marginTop: 2 }}>
+                              {t.note}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="rollover-tx-side">
+                        <span
+                          style={{
+                            fontSize: '0.88rem',
+                            fontWeight: 700,
+                            color: isExpense ? 'var(--color-danger)' : 'var(--color-success)',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {isExpense ? '-' : '+'}{formatCurrency(t.amount)}
+                        </span>
+                      </div>
+                    </div>
+                  )
+                }
+
+                return (
+                  <>
+                    {/* 完整對帳摘要卡片 */}
+                    <div
+                      style={{
+                        background: hasChanges ? 'rgba(245, 158, 11, 0.06)' : 'rgba(16, 185, 129, 0.06)',
+                        border: hasChanges ? '1px solid rgba(245, 158, 11, 0.28)' : '1px solid rgba(16, 185, 129, 0.25)',
+                        borderRadius: 8,
+                        padding: '12px 16px',
+                        marginBottom: 14,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                      }}
+                    >
+                      <div className="flex items-center justify-between" style={{ flexWrap: 'wrap', gap: 8 }}>
+                        <div style={{ fontSize: '1.12rem', fontWeight: 800, color: 'var(--text-primary)' }}>
+                          校準後未出帳淨額 {formatCurrency(reconcilePreview.projectedUnbilled)} ({unbilledTxs.length} 筆)
+                        </div>
+                        {!hasChanges ? (
+                          <span
+                            className="badge"
+                            style={{
+                              fontSize: '0.75rem',
+                              padding: '2px 8px',
+                              background: 'rgba(16, 185, 129, 0.14)',
+                              color: 'var(--color-success)',
+                              border: '1px solid rgba(16, 185, 129, 0.3)',
+                              fontWeight: 600,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                            }}
+                          >
+                            <CheckCircle2 size={12} /> 帳目一致，無差額
+                          </span>
+                        ) : (
+                          <span
+                            className="badge"
+                            style={{
+                              fontSize: '0.75rem',
+                              padding: '2px 8px',
+                              background: 'rgba(245, 158, 11, 0.16)',
+                              color: 'var(--color-amber-text)',
+                              border: '1px solid rgba(245, 158, 11, 0.35)',
+                              fontWeight: 600,
+                            }}
+                          >
+                            偵測到可校準差異
+                          </span>
+                        )}
+                      </div>
+
+                      {unbilledDiff !== 0 && (
+                        <div style={{ fontSize: '0.85rem', color: 'var(--color-amber-text)', fontWeight: 600 }}>
+                          未出帳變動：原帳面 {formatCurrency(reconcilePreview.currentUnbilled)} → 校準後 {formatCurrency(reconcilePreview.projectedUnbilled)}（差額 {unbilledDiff > 0 ? '+' : '-'}{formatCurrency(Math.abs(unbilledDiff))}）
+                        </div>
+                      )}
+
+                      {balanceDiff !== 0 && (
+                        <div style={{ fontSize: '0.85rem', color: 'var(--color-danger)', fontWeight: 600 }}>
+                          已出帳待繳款同步變動：原帳面 {formatCurrency(reconcilePreview.currentBalance)} → 校準後 {formatCurrency(reconcilePreview.projectedBalance)}（差額 {balanceDiff > 0 ? '+' : '-'}{formatCurrency(Math.abs(balanceDiff))}）
+                        </div>
+                      )}
+
+                      <div style={{ fontSize: '0.85rem', color: 'var(--text-primary)', fontWeight: 600 }}>
+                        刷卡金額：{formatCurrency(reconcilePreview.totalExpense)} ({reconcilePreview.expenseCount} 筆)，刷退折抵：-{formatCurrency(reconcilePreview.totalRefund)} ({reconcilePreview.refundCount} 筆)
+                        {Number(reconcilePreview.deferredCount || 0) > 0 && (
+                          <span style={{ color: 'var(--text-secondary)', fontWeight: 500 }}>
+                            （含 {reconcilePreview.deferredCount} 筆延至下期）
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 公私帳未出帳債務拆解 */}
+                    <div
+                      style={{
+                        background: 'var(--bg-surface-2)',
+                        border: '1px solid var(--border-color)',
+                        borderRadius: 8,
+                        padding: '10px 14px',
+                        marginBottom: 16,
+                      }}
+                    >
+                      <div style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 4 }}>
+                        <PieChart size={13} /> 未出帳債務性質拆解：
+                      </div>
+                      <div className="flex items-center justify-between" style={{ fontSize: '0.85rem', marginBottom: 4 }}>
+                        <span className="flex items-center gap-xs">
+                          <span style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--color-primary)' }} />
+                          <Home size={13} color="var(--color-primary)" />
+                          <span>家庭代墊公帳（待向共同基金報銷）：</span>
+                        </span>
+                        <span style={{ fontWeight: 700, color: 'var(--color-primary)' }}>
+                          {formatCurrency(reconcilePreview.unbilledSharedDebt)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between" style={{ fontSize: '0.85rem' }}>
+                        <span className="flex items-center gap-xs">
+                          <span style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--text-secondary)' }} />
+                          <Lock size={13} color="var(--text-secondary)" />
+                          <span>
+                            個人私帳消費
+                            {Number(reconcilePreview.reimbursedSharedCount || 0) > 0
+                              ? `（含 ${reconcilePreview.reimbursedSharedCount} 筆公帳已由家庭報銷結清）`
+                              : ''}
+                            ：
+                          </span>
+                        </span>
+                        <span style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
+                          {formatCurrency(reconcilePreview.unbilledPersonalDebt)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* 歷史未結待歸入已出帳提醒區塊 (ADR-0043) */}
+                    {priorSettleTxs.length > 0 && (
+                      <div
+                        style={{
+                          marginBottom: 16,
+                          background: 'rgba(245, 158, 11, 0.06)',
+                          border: '1px solid rgba(245, 158, 11, 0.3)',
+                          borderRadius: 8,
+                          padding: '10px 12px',
+                        }}
+                      >
+                        <div className="flex items-center gap-xs" style={{ fontSize: '0.83rem', fontWeight: 700, color: 'var(--color-amber-text)', marginBottom: 6 }}>
+                          <AlertCircle size={15} />
+                          <span>
+                            確認校準後將自動歸入已出帳 ({priorSettleTxs.length} 筆，淨額 {formatCurrency(reconcilePreview.priorSettleNet)})
+                          </span>
+                        </div>
+                        <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: 8 }}>
+                          以下收支日期早於或等於上期結帳日（{reconcilePreview.prevStatementDate}）且未勾選「延至下期」，執行校準時將自動標記為已出帳並移出未出帳：
+                        </div>
+                        <div
+                          style={{
+                            maxHeight: 'min(180px, 24vh)',
+                            overflowY: 'auto',
+                            background: 'var(--bg-surface)',
+                            border: '1px solid var(--border-color)',
+                            borderRadius: 6,
+                            padding: '4px 8px',
+                          }}
+                        >
+                          {priorSettleTxs.map((t: any) => renderTxRow(t, 'priorSettle'))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 主清單：校準後維持未出帳明細 */}
+                    <div style={{ marginBottom: 16 }}>
+                      <div className="flex items-center justify-between" style={{ marginBottom: 8, flexWrap: 'wrap', gap: 4 }}>
+                        <div style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-secondary)' }}>
+                          校準後維持未出帳明細 ({unbilledTxs.length} 筆)
+                        </div>
+                        <div style={{ fontSize: '0.74rem', color: 'var(--text-secondary)' }}>
+                          純檢視對帳（延期調整請至「出帳作業」或收支明細）
+                        </div>
+                      </div>
+
+                      {unbilledTxs.length === 0 ? (
+                        <div style={{ textAlign: 'center', padding: '24px 0', color: 'var(--text-secondary)', background: 'var(--bg-surface-2)', border: '1px solid var(--border-color)', borderRadius: 8 }}>
+                          目前無未出帳之收支明細
+                        </div>
+                      ) : (
+                        <div
+                          style={{
+                            maxHeight: 'min(300px, 38vh)',
+                            overflowY: 'auto',
+                            border: '1px solid var(--border-color)',
+                            borderRadius: 8,
+                            padding: '4px 8px',
+                          }}
+                        >
+                          {unbilledTxs.map((t: any) => renderTxRow(t, 'unbilled'))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 底部按鈕組 */}
+                    <div className="rollover-modal-footer" style={{ marginTop: 20, paddingTop: 12, borderTop: '1px solid var(--border-color)' }}>
+                      <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                        預覽僅為唯讀試算，按下「確認校準」才寫入資料庫
+                      </span>
+                      <div className="rollover-modal-actions">
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() => {
+                            setReconcileModalCard(null)
+                            setReconcilePreview(null)
+                          }}
+                          disabled={reconcileSubmitting}
+                        >
+                          {hasChanges ? '取消' : '關閉'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          disabled={reconcileSubmitting}
+                          onClick={handleConfirmReconcile}
+                        >
+                          {reconcileSubmitting
+                            ? '校準中...'
+                            : `確認校準 ${formatCurrency(reconcilePreview.projectedUnbilled)}`}
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )
+              })()}
+            </div>
+          ) : (
+            <div style={{ textAlign: 'center', padding: '30px 0', color: 'var(--text-secondary)' }}>
+              無法取得未出帳校準預覽資料
             </div>
           )}
         </Modal>
