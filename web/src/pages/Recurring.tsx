@@ -378,7 +378,7 @@ export default function Recurring() {
       </div>
 
       {/* 統計卡片 (ADR-0047 & ADR-0048：每月平均扣除已繳後之待預留額 ＋ 預留不足往後平攤追補 ＋ 一年內週期準備金池) */}
-      <div className="grid grid-4" style={{ marginBottom: 24 }}>
+      <div className="recurring-stats-grid" style={{ marginBottom: 24 }}>
         <div className="stat-card">
           <span className="stat-label">
             <span>本月週期支出待預留</span>
@@ -392,10 +392,11 @@ export default function Recurring() {
             {formatCurrency(amortize?.remaining_monthly_expense ?? amortize?.monthly_expense ?? 0)}
           </div>
           <div className="stat-sub">
-            每月平均 {formatCurrency(amortize?.monthly_expense ?? 0)} · 已繳 {formatCurrency(amortize?.settled_monthly_expense ?? 0)}
+            <span>每月平均 {formatCurrency(amortize?.monthly_expense ?? 0)}</span>
+            <span>已繳 {formatCurrency(amortize?.settled_monthly_expense ?? 0)}</span>
             {(amortize?.catchup_monthly_add ?? 0) > 0 && (
               <span style={{ color: 'var(--color-danger)', fontWeight: 700 }}>
-                {' '}· 含不足平攤 +{formatCurrency(amortize?.catchup_monthly_add ?? 0)}
+                含不足平攤 +{formatCurrency(amortize?.catchup_monthly_add ?? 0)}
               </span>
             )}
           </div>
@@ -414,10 +415,14 @@ export default function Recurring() {
             {formatCurrency(amortize?.accumulated_sinking_fund ?? 0)}
           </div>
           <div className="stat-sub">
-            預留金帳戶已存 {formatCurrency(amortize?.actual_reserve_balance ?? 0)}
-            {(amortize?.reserve_shortfall ?? 0) > 0
-              ? ` · 缺口 ${formatCurrency(amortize?.reserve_shortfall ?? 0)} (已往後平攤)`
-              : ` · 年內待付 ${formatCurrency(amortize?.annual_remaining_expense ?? 0)}`}
+            <span>預留金帳戶已存 {formatCurrency(amortize?.actual_reserve_balance ?? 0)}</span>
+            {(amortize?.reserve_shortfall ?? 0) > 0 ? (
+              <span style={{ color: 'var(--color-danger)', fontWeight: 600 }}>
+                缺口 {formatCurrency(amortize?.reserve_shortfall ?? 0)}（已往後平攤）
+              </span>
+            ) : (
+              <span>年內待付 {formatCurrency(amortize?.annual_remaining_expense ?? 0)}</span>
+            )}
           </div>
         </div>
 
@@ -438,9 +443,11 @@ export default function Recurring() {
             {formatCurrency(amortize?.monthly_income ?? 0)}
           </div>
           <div className="stat-sub">
-            {(amortize?.settled_monthly_income ?? 0) > 0
-              ? `本月已入帳 ${formatCurrency(amortize?.settled_monthly_income ?? 0)}`
-              : '穩定每月現金流進帳'}
+            <span>
+              {(amortize?.settled_monthly_income ?? 0) > 0
+                ? `本月已入帳 ${formatCurrency(amortize?.settled_monthly_income ?? 0)}`
+                : '穩定每月現金流進帳'}
+            </span>
           </div>
         </div>
 
@@ -456,7 +463,9 @@ export default function Recurring() {
           <div className="stat-value" style={{ color: (amortize?.monthly_income ?? 0) - (amortize?.monthly_expense ?? 0) >= 0 ? 'var(--color-success)' : 'var(--color-danger)' }}>
             {formatCurrency((amortize?.monthly_income ?? 0) - (amortize?.monthly_expense ?? 0))}
           </div>
-          <div className="stat-sub">週期收入減去必要支出</div>
+          <div className="stat-sub">
+            <span>週期收入減去必要支出</span>
+          </div>
         </div>
       </div>
 
@@ -482,6 +491,7 @@ export default function Recurring() {
                 const isConfirming = confirmingDeleteId === item.id
                 const isSettled = Boolean(item.is_settled_current_cycle)
                 const sinkingFund = item.accumulated_sinking_fund || 0
+                const catchupAdd = item.catchup_monthly_add ?? 0
                 return (
                   <div
                     key={item.id}
@@ -489,83 +499,11 @@ export default function Recurring() {
                     style={isSettled ? { opacity: 0.78 } : undefined}
                     onClick={() => canModifyRecurring(item) && handleOpenEdit(item)}
                   >
-                    <div className="recurring-card-main">
-                      <div className="recurring-card-header">
-                        <span className="recurring-card-title" style={isSettled ? { textDecoration: 'line-through' } : undefined}>
-                          {item.name}
-                        </span>
-                        {item.is_shared === 1 ? (
-                          <span className="badge badge-primary" style={{ fontSize: '0.7rem', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                            <Home size={11} /> 公帳
-                          </span>
-                        ) : (
-                          <span className="badge badge-secondary" style={{ fontSize: '0.7rem', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                            <Lock size={11} /> 私帳
-                          </span>
-                        )}
-                        {item.user_name && (
-                          <span className="badge" style={{ background: 'var(--bg-surface-2)', color: 'var(--text-secondary)', border: '1px solid var(--border-color)', fontSize: '0.7rem' }}>
-                            {item.user_name}
-                          </span>
-                        )}
-                        <span className="badge badge-expense">
-                          {CYCLE_LABELS[item.cycle] || item.cycle}
-                        </span>
-                        <span className="badge badge-info" style={{ fontSize: '0.7rem' }}>
-                          {formatScheduleLabel(item, '扣款')}
-                        </span>
-                        {isSettled ? (
-                          <span className="badge badge-income" style={{ fontSize: '0.7rem', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                            <CheckCircle2 size={11} />
-                            <span>
-                              本期已繳{item.settled_source === 'transaction' ? ' · 記帳自動匹配' : ' · 已豁免預留'}
-                            </span>
-                          </span>
-                        ) : sinkingFund > 0 ? (
-                          <>
-                            <span
-                              className="badge"
-                              style={{
-                                fontSize: '0.7rem',
-                                background: 'rgba(255, 138, 138, 0.14)',
-                                color: 'var(--color-primary-dark)',
-                                border: '1px solid var(--border-color)',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: 3,
-                              }}
-                            >
-                              <PiggyBank size={11} />
-                              <span>應留準備金 {formatCurrency(sinkingFund)}（已累 {item.accumulated_months || 1} 個月）</span>
-                            </span>
-                            {(item.catchup_monthly_add ?? 0) > 0 && (
-                              <span
-                                className="badge badge-danger"
-                                style={{
-                                  fontSize: '0.7rem',
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: 3,
-                                }}
-                              >
-                                <AlertCircle size={11} />
-                                <span>
-                                  預留不足 {formatCurrency(item.shortfall_amount ?? 0)} · 往後平攤 {item.remaining_months_to_due ?? 1} 個月 (+{formatCurrency(item.catchup_monthly_add ?? 0)}/月)
-                                </span>
-                              </span>
-                            )}
-                          </>
-                        ) : null}
-                      </div>
-                      <div className="recurring-card-meta">
-                        {item.account_name ? `關聯扣款帳戶：${item.account_name}` : '未指定關聯帳戶'}
-                        {item.cycle !== 'monthly' && ` · 換算每月平均：${formatCurrency(monthlyShare)} / 月`}
-                        {` · 本月待預留：${formatCurrency(item.remaining_monthly_share ?? (isSettled ? 0 : monthlyShare))}`}
-                        {(item.catchup_monthly_add ?? 0) > 0 && `（原 ${formatCurrency(monthlyShare)} + 追補 ${formatCurrency(item.catchup_monthly_add ?? 0)}）`}
-                      </div>
-                    </div>
-
-                    <div className="recurring-card-side">
+                    {/* 上層：項目名稱與每期金額 */}
+                    <div className="recurring-card-top">
+                      <span className="recurring-card-title" style={isSettled ? { textDecoration: 'line-through' } : undefined}>
+                        {item.name}
+                      </span>
                       <div className="recurring-card-amount-block">
                         <div className="recurring-card-amount" style={{ color: isSettled ? 'var(--text-muted)' : 'var(--color-danger)' }}>
                           {formatCurrency(item.amount)}
@@ -574,45 +512,112 @@ export default function Recurring() {
                           {CYCLE_LABELS[item.cycle]}繳
                         </div>
                       </div>
+                    </div>
 
-                      {canModifyRecurring(item) && (
-                        <div className="recurring-card-actions">
-                          <button
-                            type="button"
-                            className={`btn btn-sm ${isSettled ? 'btn-secondary' : 'btn-ghost'}`}
-                            style={{ border: '1px solid var(--border-color)' }}
-                            disabled={settlingId === item.id}
-                            onClick={(e) => handleToggleSettle(e, item)}
-                            title={isSettled ? '取消本期已繳，恢復列入本月預留計算' : '標記本期已繳，從本月待預留額與可支配現金扣減中豁免'}
-                          >
-                            {isSettled ? <CheckCircle2 size={14} color="var(--color-success)" /> : <Circle size={14} />}
-                            <span>{settlingId === item.id ? '處理中…' : isSettled ? '已繳' : '標記已繳'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              handleOpenEdit(item)
-                            }}
-                            title="編輯"
-                          >
-                            <Edit2 size={15} />
-                            <span>編輯</span>
-                          </button>
-                          <button
-                            type="button"
-                            className={`btn btn-sm ${isConfirming ? 'btn-danger' : 'btn-ghost'}`}
-                            style={isConfirming ? {} : { color: 'var(--color-danger)' }}
-                            onClick={(e) => handleDeleteClick(e, item.id)}
-                            title="刪除"
-                          >
-                            <Trash2 size={15} />
-                            <span>{isConfirming ? '確定刪除？' : '刪除'}</span>
-                          </button>
-                        </div>
+                    {/* 中層：短屬性徽章 */}
+                    <div className="recurring-card-badges">
+                      {item.is_shared === 1 ? (
+                        <span className="badge badge-primary" style={{ fontSize: '0.7rem', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                          <Home size={11} /> 公帳
+                        </span>
+                      ) : (
+                        <span className="badge badge-secondary" style={{ fontSize: '0.7rem', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                          <Lock size={11} /> 私帳
+                        </span>
+                      )}
+                      {item.user_name && (
+                        <span className="badge" style={{ background: 'var(--bg-surface-2)', color: 'var(--text-secondary)', border: '1px solid var(--border-color)', fontSize: '0.7rem' }}>
+                          {item.user_name}
+                        </span>
+                      )}
+                      <span className="badge badge-expense">
+                        {CYCLE_LABELS[item.cycle] || item.cycle}
+                      </span>
+                      <span className="badge badge-info" style={{ fontSize: '0.7rem' }}>
+                        {formatScheduleLabel(item, '扣款')}
+                      </span>
+                      {isSettled && (
+                        <span className="badge badge-income" style={{ fontSize: '0.7rem', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                          <CheckCircle2 size={11} />
+                          <span>
+                            本期已繳{item.settled_source === 'transaction' ? ' · 記帳自動匹配' : ' · 已豁免預留'}
+                          </span>
+                        </span>
                       )}
                     </div>
+
+                    {/* 中層：長週期準備金與預留不足獨立可換行提示條 */}
+                    {!isSettled && sinkingFund > 0 && (
+                      <div className="recurring-card-notices">
+                        <div className="recurring-card-notice recurring-card-notice--reserve">
+                          <PiggyBank size={14} />
+                          <span>應留準備金 {formatCurrency(sinkingFund)}（已累 {item.accumulated_months || 1} 個月）</span>
+                        </div>
+                        {catchupAdd > 0 && (
+                          <div className="recurring-card-notice recurring-card-notice--shortfall">
+                            <AlertCircle size={14} />
+                            <span>
+                              預留不足 {formatCurrency(item.shortfall_amount ?? 0)} · 往後平攤 {item.remaining_months_to_due ?? 1} 個月（+{formatCurrency(catchupAdd)}/月）
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* 中層：關聯帳戶、每月平均與本月待預留 */}
+                    <div className="recurring-card-meta">
+                      <span className="recurring-card-meta-item">
+                        {item.account_name ? `關聯扣款帳戶：${item.account_name}` : '未指定關聯帳戶'}
+                      </span>
+                      {item.cycle !== 'monthly' && (
+                        <span className="recurring-card-meta-item">
+                          換算每月平均：{formatCurrency(monthlyShare)} / 月
+                        </span>
+                      )}
+                      <span className="recurring-card-meta-item">
+                        本月待預留：{formatCurrency(item.remaining_monthly_share ?? (isSettled ? 0 : monthlyShare))}
+                        {catchupAdd > 0 && `（原 ${formatCurrency(monthlyShare)} + 追補 ${formatCurrency(catchupAdd)}）`}
+                      </span>
+                    </div>
+
+                    {/* 下層：獨立操作按鈕列 */}
+                    {canModifyRecurring(item) && (
+                      <div className="recurring-card-actions">
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${isSettled ? 'btn-secondary' : 'btn-ghost'}`}
+                          style={{ border: '1px solid var(--border-color)' }}
+                          disabled={settlingId === item.id}
+                          onClick={(e) => handleToggleSettle(e, item)}
+                          title={isSettled ? '取消本期已繳，恢復列入本月預留計算' : '標記本期已繳，從本月待預留額與可支配現金扣減中豁免'}
+                        >
+                          {isSettled ? <CheckCircle2 size={14} color="var(--color-success)" /> : <Circle size={14} />}
+                          <span>{settlingId === item.id ? '處理中…' : isSettled ? '已繳' : '標記已繳'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            handleOpenEdit(item)
+                          }}
+                          title="編輯"
+                        >
+                          <Edit2 size={15} />
+                          <span>編輯</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${isConfirming ? 'btn-danger' : 'btn-ghost'}`}
+                          style={isConfirming ? {} : { color: 'var(--color-danger)' }}
+                          onClick={(e) => handleDeleteClick(e, item.id)}
+                          title="刪除"
+                        >
+                          <Trash2 size={15} />
+                          <span>{isConfirming ? '確定刪除？' : '刪除'}</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )
               })}
@@ -646,83 +651,92 @@ export default function Recurring() {
                     style={isSettled ? { opacity: 0.78 } : undefined}
                     onClick={() => canModifyRecurring(item) && handleOpenEdit(item)}
                   >
-                    <div className="recurring-card-main">
-                      <div className="recurring-card-header">
-                        <span className="recurring-card-title">{item.name}</span>
-                        {item.is_shared === 1 ? (
-                          <span className="badge badge-primary" style={{ fontSize: '0.7rem', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                            <Home size={11} /> 公帳
-                          </span>
-                        ) : (
-                          <span className="badge badge-secondary" style={{ fontSize: '0.7rem', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                            <Lock size={11} /> 私帳
-                          </span>
-                        )}
-                        {item.user_name && (
-                          <span className="badge" style={{ background: 'var(--bg-surface-2)', color: 'var(--text-secondary)', border: '1px solid var(--border-color)', fontSize: '0.7rem' }}>
-                            {item.user_name}
-                          </span>
-                        )}
-                        <span className="badge badge-income">{CYCLE_LABELS[item.cycle] || item.cycle}</span>
-                        <span className="badge badge-info" style={{ fontSize: '0.7rem' }}>{formatScheduleLabel(item, '入帳')}</span>
-                        {isSettled && (
-                          <span className="badge badge-income" style={{ fontSize: '0.7rem', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                            <CheckCircle2 size={11} />
-                            <span>本期已入帳{item.settled_source === 'transaction' ? ' · 記帳自動匹配' : ''}</span>
-                          </span>
-                        )}
-                      </div>
-                      <div className="recurring-card-meta">
-                        {item.account_name ? `入帳帳戶：${item.account_name}` : '未指定關聯帳戶'}
-                        {item.cycle !== 'monthly' && ` · 換算每月平均：${formatCurrency(monthlyShare)} / 月`}
-                      </div>
-                    </div>
-
-                    <div className="recurring-card-side">
+                    {/* 上層：項目名稱與每期金額 */}
+                    <div className="recurring-card-top">
+                      <span className="recurring-card-title">{item.name}</span>
                       <div className="recurring-card-amount-block">
                         <div className="recurring-card-amount" style={{ color: 'var(--color-success)' }}>
                           +{formatCurrency(item.amount)}
                         </div>
                         <div className="recurring-card-cycle">{CYCLE_LABELS[item.cycle]}收</div>
                       </div>
+                    </div>
 
-                      {canModifyRecurring(item) && (
-                        <div className="recurring-card-actions">
-                          <button
-                            type="button"
-                            className={`btn btn-sm ${isSettled ? 'btn-secondary' : 'btn-ghost'}`}
-                            style={{ border: '1px solid var(--border-color)' }}
-                            disabled={settlingId === item.id}
-                            onClick={(e) => handleToggleSettle(e, item)}
-                          >
-                            {isSettled ? <CheckCircle2 size={14} color="var(--color-success)" /> : <Circle size={14} />}
-                            <span>{settlingId === item.id ? '處理中…' : isSettled ? '已入帳' : '標記已入帳'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              handleOpenEdit(item)
-                            }}
-                            title="編輯"
-                          >
-                            <Edit2 size={15} />
-                            <span>編輯</span>
-                          </button>
-                          <button
-                            type="button"
-                            className={`btn btn-sm ${isConfirming ? 'btn-danger' : 'btn-ghost'}`}
-                            style={isConfirming ? {} : { color: 'var(--color-danger)' }}
-                            onClick={(e) => handleDeleteClick(e, item.id)}
-                            title="刪除"
-                          >
-                            <Trash2 size={15} />
-                            <span>{isConfirming ? '確定刪除？' : '刪除'}</span>
-                          </button>
-                        </div>
+                    {/* 中層：短屬性徽章 */}
+                    <div className="recurring-card-badges">
+                      {item.is_shared === 1 ? (
+                        <span className="badge badge-primary" style={{ fontSize: '0.7rem', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                          <Home size={11} /> 公帳
+                        </span>
+                      ) : (
+                        <span className="badge badge-secondary" style={{ fontSize: '0.7rem', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                          <Lock size={11} /> 私帳
+                        </span>
+                      )}
+                      {item.user_name && (
+                        <span className="badge" style={{ background: 'var(--bg-surface-2)', color: 'var(--text-secondary)', border: '1px solid var(--border-color)', fontSize: '0.7rem' }}>
+                          {item.user_name}
+                        </span>
+                      )}
+                      <span className="badge badge-income">{CYCLE_LABELS[item.cycle] || item.cycle}</span>
+                      <span className="badge badge-info" style={{ fontSize: '0.7rem' }}>{formatScheduleLabel(item, '入帳')}</span>
+                      {isSettled && (
+                        <span className="badge badge-income" style={{ fontSize: '0.7rem', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                          <CheckCircle2 size={11} />
+                          <span>本期已入帳{item.settled_source === 'transaction' ? ' · 記帳自動匹配' : ''}</span>
+                        </span>
                       )}
                     </div>
+
+                    {/* 中層：入帳帳戶與每月平均 */}
+                    <div className="recurring-card-meta">
+                      <span className="recurring-card-meta-item">
+                        {item.account_name ? `入帳帳戶：${item.account_name}` : '未指定關聯帳戶'}
+                      </span>
+                      {item.cycle !== 'monthly' && (
+                        <span className="recurring-card-meta-item">
+                          換算每月平均：{formatCurrency(monthlyShare)} / 月
+                        </span>
+                      )}
+                    </div>
+
+                    {/* 下層：獨立操作按鈕列 */}
+                    {canModifyRecurring(item) && (
+                      <div className="recurring-card-actions">
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${isSettled ? 'btn-secondary' : 'btn-ghost'}`}
+                          style={{ border: '1px solid var(--border-color)' }}
+                          disabled={settlingId === item.id}
+                          onClick={(e) => handleToggleSettle(e, item)}
+                        >
+                          {isSettled ? <CheckCircle2 size={14} color="var(--color-success)" /> : <Circle size={14} />}
+                          <span>{settlingId === item.id ? '處理中…' : isSettled ? '已入帳' : '標記已入帳'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            handleOpenEdit(item)
+                          }}
+                          title="編輯"
+                        >
+                          <Edit2 size={15} />
+                          <span>編輯</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${isConfirming ? 'btn-danger' : 'btn-ghost'}`}
+                          style={isConfirming ? {} : { color: 'var(--color-danger)' }}
+                          onClick={(e) => handleDeleteClick(e, item.id)}
+                          title="刪除"
+                        >
+                          <Trash2 size={15} />
+                          <span>{isConfirming ? '確定刪除？' : '刪除'}</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )
               })}

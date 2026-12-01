@@ -456,7 +456,7 @@ export function RecurringSkeleton() {
       <ScopeTabBarSkeleton />
 
       {/* 指標卡片骨架 */}
-      <div className="grid grid-4" style={{ marginBottom: 24 }}>
+      <div className="recurring-stats-grid" style={{ marginBottom: 24 }}>
         {[1, 2, 3, 4].map(i => (
           <div key={i} className="stat-card" style={{ minWidth: 0 }}>
             <Skeleton variant="text" width="65%" height={14} style={{ marginBottom: 8 }} />
@@ -469,18 +469,20 @@ export function RecurringSkeleton() {
       <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
         {[1, 2, 3, 4].map(i => (
           <div key={i} className="recurring-card" style={{ pointerEvents: 'none' }}>
-            <div className="recurring-card-main">
-              <div className="flex items-center gap-3">
-                <Skeleton variant="circle" width={36} height={36} />
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <Skeleton variant="text" width="50%" height={16} style={{ marginBottom: 6 }} />
-                  <Skeleton variant="text" width="70%" height={12} />
-                </div>
-              </div>
+            <div className="recurring-card-top">
+              <Skeleton variant="text" width="52%" height={18} />
+              <Skeleton variant="text" width={88} height={20} />
             </div>
-            <div className="recurring-card-side">
-              <Skeleton variant="text" width={80} height={20} />
-              <Skeleton variant="rect" width={64} height={30} borderRadius={8} />
+            <div className="recurring-card-badges">
+              <Skeleton variant="rect" width={54} height={20} borderRadius={999} />
+              <Skeleton variant="rect" width={62} height={20} borderRadius={999} />
+              <Skeleton variant="rect" width={96} height={20} borderRadius={999} />
+            </div>
+            <Skeleton variant="text" width="72%" height={13} />
+            <div className="recurring-card-actions">
+              <Skeleton variant="rect" width={88} height={36} borderRadius={8} />
+              <Skeleton variant="rect" width={68} height={36} borderRadius={8} />
+              <Skeleton variant="rect" width={68} height={36} borderRadius={8} />
             </div>
           </div>
         ))}

@@ -620,11 +620,30 @@ a { text-decoration: none; color: inherit; }
   font-size: 0.85rem;
 }
 
-/* ---- 週期收支自適應卡片 (Recurring Items) ---- */
+/* ---- 週期收支統計卡片 2×2 雙欄格線 ---- */
+.recurring-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-md);
+}
+.recurring-stats-grid .stat-card {
+  min-width: 0;
+}
+.recurring-stats-grid .stat-sub {
+  margin-top: 6px;
+  line-height: 1.55;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+}
+
+/* ---- 週期收支三層防擠壓卡片 (Recurring Items) ---- */
 .recurring-card {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
   padding: 16px 20px;
   border-bottom: 1px solid var(--border-color);
   transition: background-color var(--transition-fast);
@@ -636,57 +655,123 @@ a { text-decoration: none; color: inherit; }
 .recurring-card:last-child {
   border-bottom: none;
 }
-.recurring-card-main {
-  flex: 1;
-  min-width: 0;
-}
-.recurring-card-header {
+.recurring-card-top {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
 }
 .recurring-card-title {
+  flex: 1;
+  min-width: 0;
   font-weight: 600;
-  font-size: 1rem;
+  font-size: 1.02rem;
+  line-height: 1.4;
   color: var(--text-primary);
   word-break: break-word;
 }
-.recurring-card-meta {
-  font-size: 0.75rem;
-  color: var(--text-muted);
-  margin-top: 4px;
-}
-.recurring-card-side {
-  display: flex;
-  align-items: center;
-  gap: var(--space-md);
-  flex-shrink: 0;
-}
 .recurring-card-amount-block {
+  flex-shrink: 0;
   text-align: right;
+  white-space: nowrap;
 }
 .recurring-card-amount {
   font-weight: 700;
   font-size: 1.15rem;
+  line-height: 1.25;
   font-family: var(--font-display);
 }
 .recurring-card-cycle {
   font-size: 0.75rem;
   color: var(--text-muted);
+  margin-top: 2px;
+}
+.recurring-card-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.recurring-card-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.recurring-card-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: normal;
+  word-break: break-word;
+}
+.recurring-card-notice > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.recurring-card-notice--reserve {
+  background: rgba(255, 138, 138, 0.12);
+  color: var(--color-primary-dark);
+  border: 1px solid rgba(255, 138, 138, 0.25);
+}
+[data-theme="dark"] .recurring-card-notice--reserve {
+  background: rgba(255, 148, 148, 0.14);
+  color: var(--color-primary);
+  border-color: rgba(255, 148, 148, 0.28);
+}
+.recurring-card-notice--shortfall {
+  background: rgba(255, 107, 107, 0.12);
+  color: var(--color-danger);
+  border: 1px solid rgba(255, 107, 107, 0.28);
+}
+.recurring-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: 0.8rem;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+.recurring-card-meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  word-break: break-word;
 }
 .recurring-card-actions {
   display: flex;
   align-items: center;
-  gap: var(--space-xs);
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-color-2);
 }
 .recurring-card-actions .btn {
   min-height: 36px;
-  padding: 6px 10px;
+  padding: 6px 12px;
   font-size: 0.85rem;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  justify-content: center;
+  gap: 5px;
+}
+@media (max-width: 640px) {
+  .recurring-stats-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .recurring-card-actions {
+    justify-content: stretch;
+  }
+  .recurring-card-actions .btn {
+    flex: 1 1 auto;
+  }
 }
 
 /* 行動端專用元件（桌面端隱藏） */
@@ -954,34 +1039,10 @@ a { text-decoration: none; color: inherit; }
     margin-bottom: 14px;
   }
 
-  /* 週期收支卡片在小螢幕垂直四層階層折疊 */
+  /* 週期收支卡片在小螢幕維持緊湊內距 */
   .recurring-card {
-    flex-direction: column;
-    align-items: stretch;
     padding: 14px 16px;
-    gap: 10px;
-  }
-  .recurring-card-main {
-    width: 100%;
-  }
-  .recurring-card-side {
-    justify-content: space-between;
-    width: 100%;
-    padding-top: 10px;
-    border-top: 1px dashed var(--border-color-2);
-  }
-  .recurring-card-amount-block {
-    text-align: left;
-    display: flex;
-    align-items: baseline;
-    gap: 6px;
-  }
-  .recurring-card-actions {
-    margin-left: auto;
-  }
-  .recurring-card-actions .btn {
-    min-height: 36px;
-    padding: 6px 12px;
+    gap: 9px;
   }
 }
 

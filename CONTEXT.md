@@ -715,6 +715,15 @@ _Avoid_: 手機版四欄強制橫向捲動表格 (horizontal-scroll 4-column tab
 在行動端小螢幕（`<= 640px`）下，全站卡片統一遵循行動端緊湊內距（嚴禁以行內固定大內距覆蓋導致內容可用寬度受壓縮），並維持完整之間距與膠囊徽章色彩體系。全站卡片標題列（如總覽頁近期收支／資產帳戶摘要、儲蓄目標卡片 `GoalCard` 等）左側標題區統一配置 `min-width: 0`、右側操作鈕或連結配置 `flex-shrink: 0` 防擠壓保護；總覽頁之「本月預算超支警示」長文字徽章解除 `white-space: nowrap` 單行限制，允許於窄螢幕自然多行換行以防止橫向破版。家庭群組成員名冊單筆卡片採上下結構：頂部列由左側「圓形頭像＋姓名＋角色膠囊徽章」與右側「移除」操作鈕同行兩端對齊；底部資訊區之「電子信箱」與「加入時間」於手機版自動轉為上下獨立分行並隱藏中間分隔圓點；家庭頂部橫幅操作鈕則於手機版滿寬等寬並排。
 _Avoid_: 頭像與文字零間距緊貼 (zero-gap avatar/text collision)、移除按鈕掉至左下角孤行 (orphaned bottom-left remove button)、行內固定大內距擠壓窄螢幕 (hardcoded inline padding squeezing mobile width)、超支警示長徽章 `nowrap` 撐破手機螢幕 (long over-budget alert badge overflowing viewport due to `nowrap`)
 
+**Recurring Card Layered Layout & 2×2 Summary Grid (週期收支分層防擠壓卡片與雙欄統計摘要)**:
+針對週期收支頁（`/recurring`，涵蓋週期支出與週期收入）優化寬度分配與可讀性（延伸並取代 ADR-0010 原桌面端單行水平並排卡片設定，以容納 ADR-0047/0048 新增之準備金、預留不足追補與「標記已繳」按鈕）：
+1. **頂部 4 張統計摘要卡片（2×2 雙欄配置）**：週期收支頁專屬統計格線在桌面與平板端採 `2×2` 雙欄排列，手機端（`<= 640px`）轉為單欄滿寬（不影響其他頁面既有的 `.grid-4`），並優化副標題（每月平均、已繳、預留不足平攤、預留金帳戶已存與缺口）之行距與自然換行。
+2. **項目清單卡片全裝置三層結構**：
+   - **上層（標題與金額）**：左側項目名稱（`flex: 1; min-width: 0` 支援自動換行）與右側每期金額及週期標示（`flex-shrink: 0; white-space: nowrap`）左右兩端對齊。
+   - **中層（短徽章、獨立準備金提示條與帳戶月均明細）**：短屬性（公／私帳、建立者、週期、扣款／入帳日、本期已繳狀態）維持膠囊徽章彈性換行；長週期項目之「應留準備金」與「預留不足往後平攤追補」拆出為獨立可自然換行之輕量提示條（解除 `white-space: nowrap` 撐爆限制）；關聯帳戶、換算每月平均與本月待預留採寬鬆換行間距呈現。
+   - **下層（獨立操作按鈕列）**：上方以淡分隔線區隔，全裝置保留完整三顆帶文字按鈕（「標記已繳／已繳」或「標記已入帳／已入帳」、「編輯」、「刪除」），桌面端靠右整齊排列，手機端（`<= 640px`）採彈性換行與均分寬度防擠壓，並維持點擊卡片本體開啟編輯與二段式防呆刪除機制不變。
+_Avoid_: 桌面端單行硬塞左側多徽章與右側金額加三顆按鈕壓縮文字寬度 (single-row cramming of badges, amount, and 3 buttons on desktop)、將長段準備金與預留不足追補文案塞入 `white-space: nowrap` 膠囊徽章撐破版面 (cramming long sinking-fund/shortfall text into `nowrap` badges)、週期收支頁 4 張統計卡於筆電窄桌面硬排四欄導致副標題過度擠壓 (squeezing 4 summary stat cards into 4 narrow columns on laptop viewports)
+
 **Mobile Segmented Scope & Quick-Add FAB (手機版等寬三態切換與全域懸浮記帳鈕)**:
 在行動端視角（`<= 640px`）下，全站三態視角切換器（`ScopeTabBar`）自動轉為 100% 滿寬之三等分控制項（三個按鈕 `flex: 1` 置中均分，不附冗餘前綴文字）；各頁面頂部操作按鈕統一收斂於 `.header-actions` 容器以確保小螢幕滿寬對齊；同時於行動端右下角（底部導覽列上方安全區）提供水彩粉紅圓形「`+`」懸浮快速記帳按鈕（Quick-Add FAB），支援隨時一鍵喚起記帳表單。
 _Avoid_: 手機版偏左不等寬三態按鈕 (left-aligned uneven scope tabs)、裸露未對齊之頂部操作鈕 (unwrapped header action buttons)
