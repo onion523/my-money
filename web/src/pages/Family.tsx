@@ -173,7 +173,7 @@ export default function Family() {
       })
       setInlineSelectedIds(prev => ({ ...prev, [adv.user_id]: [] }))
       await loadData()
-      alert(res.message || '已將勾選項目移出待報銷清單！')
+      alert(res?.message || '已將勾選項目移出待報銷清單！')
     } catch (err: any) {
       alert(err.message || '標記已額外處理失敗')
     } finally {
@@ -199,7 +199,7 @@ export default function Family() {
       })
       setReimburseModalTarget(null)
       await loadData()
-      alert(res.message || '已將勾選項目移出待報銷清單！')
+      alert(res?.message || '已將勾選項目移出待報銷清單！')
     } catch (err: any) {
       setReimburseError(err.message || '標記已額外處理失敗')
     } finally {
@@ -213,7 +213,7 @@ export default function Family() {
       setUnlinkingId(itemId)
       const res = await householdApi.unlinkAdvance(itemId)
       await loadData()
-      alert(res.message || '已成功解除結清並退回待報銷明細！')
+      alert(res?.message || '已成功解除結清並退回待報銷明細！')
     } catch (err: any) {
       alert(err.message || '解除結清失敗')
     } finally {
@@ -374,7 +374,7 @@ export default function Family() {
       })
       setReimburseModalTarget(null)
       await loadData()
-      alert(res.message || '撥款報銷成功！')
+      alert(res?.message || '撥款報銷成功！')
     } catch (err: any) {
       setReimburseError(err.message || '報銷失敗')
     } finally {

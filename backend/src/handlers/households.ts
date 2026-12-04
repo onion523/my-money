@@ -240,7 +240,8 @@ households.delete('/leave', async (c) => {
   const { leftHousehold } = await handleHouseholdMemberDeparture(c.env.DB, userId);
   if (!leftHousehold) return c.json({ success: false, error: '你未加入任何家庭' }, 400);
 
-  return c.json({ success: true, message: '已離開家庭群組' });
+  const message = '已離開家庭群組';
+  return c.json({ success: true, data: { message }, message });
 });
 
 // DELETE /households/members/:targetUserId
@@ -260,7 +261,8 @@ households.delete('/members/:targetUserId', async (c) => {
   await c.env.DB.prepare('DELETE FROM household_members WHERE household_id = ? AND user_id = ?')
     .bind(myMember.household_id, targetUserId).run();
 
-  return c.json({ success: true, message: '已移除成員' });
+  const message = '已移除成員';
+  return c.json({ success: true, data: { message }, message });
 });
 
 
@@ -445,7 +447,8 @@ households.post('/advances/:id/unlink', async (c) => {
     'UPDATE transactions SET reimbursement_id = NULL WHERE id = ?'
   ).bind(id).run();
 
-  return c.json({ success: true, message: '已成功解除報銷，該筆明細已退回待報銷清單' });
+  const message = '已成功解除報銷，該筆明細已退回待報銷清單';
+  return c.json({ success: true, data: { message }, message });
 });
 
 // POST /households/reimburse (從共同基金撥款報銷代墊款，支援勾選指定明細分批沖帳)

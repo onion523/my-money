@@ -534,7 +534,7 @@ export const householdApi = {
     from_balance: number;
     to_balance: number;
   }>('/households/reimburse', body),
-  unlinkAdvance: (id: string) => post<{ success: boolean; message: string }>(`/households/advances/${id}/unlink`),
+  unlinkAdvance: (id: string) => post<{ message: string }>(`/households/advances/${id}/unlink`),
   markAdvancesSettled: (body: { target_user_id: string; advance_ids: string[] }) =>
     post<{ message: string; count: number }>('/households/advances/mark-settled', body),
 };

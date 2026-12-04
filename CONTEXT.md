@@ -391,8 +391,8 @@ _Avoid_: 排除退款導致代墊虛增 (omitting shared refunds leading to infl
 _Avoid_: 差額靜默吞食新代墊 (silent swallowing of new advances by surplus difference)
 
 **Dual Tab Advance Audit & Unlink Action (待報銷與已結清雙分頁與解除報銷)**:
-在家庭協同（Family）代墊明細區塊提供「待報銷明細（Pending）」與「已結清明細（Settled）」分頁切換，完整追溯每一筆已報銷代墊由哪一筆撥款流水結清；並支援家庭管理員或記錄者本人執行「解除報銷（退回待報銷）」，將誤核銷之收支明細重置為未報銷狀態（`reimbursement_id = NULL`），具備完整防呆與審計溯源性。
-_Avoid_: 已結清明細黑盒子不可見 (invisible settled advances black-box)、誤核銷無法退回 (irreversible accidental reimbursement)
+在家庭協同（Family）代墊明細區塊提供「待報銷明細（Pending）」與「已結清明細（Settled）」分頁切換，完整追溯每一筆已報銷代墊由哪一筆撥款流水結清；並支援家庭管理員或記錄者本人執行「解除報銷（退回待報銷）」，將誤核銷之收支明細重置為未報銷狀態（`reimbursement_id = NULL`），具備完整防呆與審計溯源性。全站所有回傳訊息型成功回應（包含 `POST /households/advances/:id/unlink`、`POST /households/leave`、`DELETE /households/members/:id`、`DELETE /auth/account`、`DELETE /bot/unbind`）統一採 `{ success: true, data: { message }, message }` 封裝格式，確保前端 `request()` 自動解包 `data` 時永不回傳 `undefined`，前端亦一律以安全取值（`res?.message`）讀取提示訊息。
+_Avoid_: 已結清明細黑盒子不可見 (invisible settled advances black-box)、誤核銷無法退回 (irreversible accidental reimbursement)、後端成功回應漏包 `data` 層導致前端解包為 `undefined` 而誤報錯誤 (omitting `data` envelope on success responses causing frontend `res.message` TypeError)
 
 **Historical Auto-Heal Reset (歷史自動核銷標記平反重置)**:
 系統執行單次冪等資料庫修正，將過去因歷史差額自動沖銷邏輯被打上 `reimbursement_id = 'historical_reimbursement'` 標記之歷史收支全面重置為 `NULL`，使被誤吞隱藏之代墊明細立即全數重見天日並回到待報銷清單中供使用者核對與勾選。

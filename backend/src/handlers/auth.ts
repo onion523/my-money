@@ -64,7 +64,8 @@ auth.delete('/account', authMiddleware, async (c) => {
   // 刪除用戶 (外鍵 ON DELETE CASCADE 會自動連帶清除帳戶、交易、目標、預算、綁定等全部資料)
   await c.env.DB.prepare('DELETE FROM users WHERE id = ?').bind(userId).run();
 
-  return c.json({ success: true, message: '帳號及其所有個人資料已全數刪除' });
+  const message = '帳號及其所有個人資料已全數刪除';
+  return c.json({ success: true, data: { message }, message });
 });
 
 // GET /auth/sessions (列出自己有效的工作階段)

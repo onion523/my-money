@@ -231,7 +231,8 @@ bot.delete('/bindings/:id', authMiddleware, async (c) => {
   const userId = c.get('userId');
   const id = c.req.param('id');
   await c.env.DB.prepare('DELETE FROM bot_bindings WHERE id = ? AND user_id = ?').bind(id, userId).run();
-  return c.json({ success: true, message: '已解除綁定' });
+  const message = '已解除綁定';
+  return c.json({ success: true, data: { message }, message });
 });
 
 // 取得使用者可見之個人與家庭共同帳戶（本人優先）
