@@ -623,6 +623,7 @@ export interface Transaction {
   account_name?: string;
   account_is_joint?: number;
   account_type?: string;
+  account_balance_after?: number | null;
   reimbursement_id?: string | null;
   pair_tx_id?: string | null;
   user_name?: string;

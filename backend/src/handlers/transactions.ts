@@ -136,7 +136,7 @@ transactions.get('/', async (c) => {
     q,
   });
 
-  let sql = `SELECT t.*, a.name as account_name, a.is_joint as account_is_joint, a.type as account_type, u.name as user_name FROM transactions t LEFT JOIN accounts a ON t.account_id = a.id LEFT JOIN users u ON t.user_id = u.id WHERE ${whereSql}`;
+  let sql = `SELECT t.*, a.name as account_name, a.is_joint as account_is_joint, a.type as account_type, a.user_id as _account_user_id, a.balance as _account_current_balance, u.name as user_name FROM transactions t LEFT JOIN accounts a ON t.account_id = a.id LEFT JOIN users u ON t.user_id = u.id WHERE ${whereSql}`;
 
   const limitNum = Math.min(Math.max(parseInt(limit) || 50, 1), 200);
   const offsetNum = offset !== undefined ? Math.max(parseInt(offset) || 0, 0) : 0;
@@ -162,7 +162,58 @@ transactions.get('/', async (c) => {
   }
 
   const rows = await c.env.DB.prepare(sql).bind(...params).all();
-  const results = rows.results || [];
+  const results = (rows.results || []) as any[];
+
+  // 動態反推當下帳戶餘額（#262）：僅針對銀行存款與現金錢包，且嚴格脫敏隱藏伴侶個人私帳帳戶餘額
+  const eligibleAccountBalances = new Map<string, number>();
+  let minEligibleDate: string | null = null;
+  for (const r of results) {
+    const isEligibleType = r.account_type === 'bank' || r.account_type === 'cash';
+    const isEligibleOwner = Number(r.account_is_joint) === 1 || r._account_user_id === userId;
+    if (r.account_id && isEligibleType && isEligibleOwner) {
+      if (!eligibleAccountBalances.has(r.account_id)) {
+        eligibleAccountBalances.set(r.account_id, Number(r._account_current_balance || 0));
+      }
+      if (r.date && (!minEligibleDate || r.date < minEligibleDate)) {
+        minEligibleDate = r.date;
+      }
+    }
+  }
+
+  const balanceAfterByTxId = new Map<string, number>();
+  if (eligibleAccountBalances.size > 0 && minEligibleDate) {
+    const accIds = Array.from(eligibleAccountBalances.keys());
+    const accPlaceholders = accIds.map(() => '?').join(',');
+    const timelineRows = await c.env.DB.prepare(
+      `SELECT id, account_id, type, amount FROM transactions
+       WHERE account_id IN (${accPlaceholders}) AND date >= ?
+       ORDER BY account_id ASC, date DESC, created_at DESC, id DESC`
+    ).bind(...accIds, minEligibleDate).all();
+
+    const runningByAccount = new Map<string, number>(eligibleAccountBalances);
+    for (const tr of (timelineRows.results || []) as any[]) {
+      const cur = runningByAccount.get(tr.account_id);
+      if (cur === undefined) continue;
+      const normalized = Math.round(cur * 100) / 100;
+      balanceAfterByTxId.set(tr.id, normalized === 0 ? 0 : normalized);
+      const signed = tr.type === 'income' ? Number(tr.amount || 0) : -Number(tr.amount || 0);
+      runningByAccount.set(tr.account_id, cur - signed);
+    }
+  }
+
+  const enrichedResults = results.map((r) => {
+    const { _account_user_id, _account_current_balance, ...clean } = r;
+    const isEligible =
+      Boolean(r.account_id) &&
+      (r.account_type === 'bank' || r.account_type === 'cash') &&
+      (Number(r.account_is_joint) === 1 || _account_user_id === userId);
+    return {
+      ...clean,
+      account_balance_after: isEligible && balanceAfterByTxId.has(r.id)
+        ? balanceAfterByTxId.get(r.id)!
+        : null,
+    };
+  });
 
   let nextCursor: string | null = null;
   if (results.length === limitNum) {
@@ -172,7 +223,7 @@ transactions.get('/', async (c) => {
     }
   }
 
-  return c.json({ success: true, data: results, next_cursor: nextCursor });
+  return c.json({ success: true, data: enrichedResults, next_cursor: nextCursor });
 });
 
 // GET /transactions/summary/range — 支援與 GET /transactions 相同篩選條件之區間統計與每日小計 (ADR 0035, #184)

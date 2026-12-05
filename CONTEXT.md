@@ -23,6 +23,14 @@ _Avoid_: 僅記錄日期無時間 (date-only without time)、手動修改時分�
 總覽頁顯示最近 6 筆收支明細的區塊（原「最近交易記錄」），單筆格式與收支明細頁共用同一元件：第一行「分類 · 備註」與公私帳、已出帳／延至下期徽章，第二行「MM/DD HH:mm · 帳戶：名稱」與記帳人徽章；不含編輯／刪除。所有收支明細列表遇長備註或多徽章一律自動換行完整顯示，不得截斷為單行省略。
 _Avoid_: 最近交易記錄 (recent transaction records)、單行省略 (single-line ellipsis)
 
+**Transaction Running Balance Display (收支明細當下帳戶餘額顯示)**:
+在「收支明細頁（`Transactions`）」與「總覽頁最近收支明細（`Dashboard`）」共用之單筆明細列（`TransactionRow`）中，於右側交易金額正下方以類網銀存摺樣式揭示該筆完成後的當下帳戶餘額（`account_balance_after`）：
+1. **即時動態反推機制**：後端 `GET /transactions` 以各帳戶「目前實際餘額（`accounts.balance`）」為基準，沿該帳戶**完整未篩選時間軸**（`date DESC, created_at DESC, id DESC`）由新到舊動態反推每一筆完成後之當下餘額（`該筆完成後餘額 = 當前餘額 − 該筆之後所有較新收支之淨變動`）。補記過去日期、編輯／刪除舊帳或手動校準帳戶餘額時自動連貫重算，歷史舊明細亦完整有值，且在分類、關鍵字、日期區間篩選或無限捲動分頁下皆維持精準不受篩選失真。
+2. **適用帳戶類型**：僅對**銀行存款帳戶（`bank`）**與**現金錢包（`cash`）**計算與顯示；**信用卡帳戶（`credit_card`）**不顯示（`account_balance_after = null`），避免與已出帳／未出帳欠款混淆。
+3. **私帳隱私脫敏防線**：僅計算並回傳「本人名下帳戶（`account.user_id = currentUser`）」與「家庭共同帳戶（`account.is_joint = 1`）」之當下餘額；公帳明細中若出現伴侶以個人私帳帳戶（`is_joint = 0` 且非本人所有）代墊之收支，後端強制回傳 `null`、前端隱藏不顯示，嚴禁洩漏伴侶個人存款。
+4. **版面呈現**：顯示於右側金額正下方，以柔灰小字標示 `餘額 $X`（若為負數則以危險紅字 `var(--color-danger)` 警示 `餘額 -$X`）。
+_Avoid_: 在資料庫存靜態餘額快照導致補記或改刪舊帳後歷史餘額斷裂失真 (storing static balance snapshots that drift on backdated edits/deletions)、依篩選後子集合計算餘額導致分類篩選時餘額錯誤 (computing running balance over filtered subset instead of full account timeline)、在信用卡明細混顯餘額 (showing deposit-style running balance on credit card rows)、洩漏伴侶個人私帳帳戶之餘額 (leaking partner personal account running balance on shared advance rows)
+
 **Infinite Scroll Pagination of Transactions (收支明細無限捲動分頁載入)**:
 「收支明細」(`Transactions`) 頁不得再以單次 `limit=200` 截斷資料，必須能瀏覽帳簿內「所有」符合條件的收支明細。採 cursor 分頁（`next_cursor`），每頁 50 筆，由 `IntersectionObserver` 哨兵元素提前觸發自動載入；載入中於清單底部顯示骨架，全部載完顯示「已顯示全部 N 筆」。
 - **篩選下推後端**：類型、分類、帳戶、關鍵字、日期區間一律以查詢參數交由後端篩選（`type` / `category` / `account_id` / `q` / `from` / `to`），前端不再對已載入資料做本地篩選；條件變更即重置回第一頁。

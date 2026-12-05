@@ -72,8 +72,23 @@ export default function TransactionRow({ tx, showDate = false, actions }: Transa
         </div>
       </div>
       <div className="tx-side">
-        <div className={`tx-amount ${tx.type}`} style={{ fontSize: '1.05rem', whiteSpace: 'nowrap' }}>
-          {tx.type === 'income' ? '+' : '-'}{formatCurrency(tx.amount)}
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
+          <div className={`tx-amount ${tx.type}`} style={{ fontSize: '1.05rem', whiteSpace: 'nowrap' }}>
+            {tx.type === 'income' ? '+' : '-'}{formatCurrency(tx.amount)}
+          </div>
+          {tx.account_balance_after !== null && tx.account_balance_after !== undefined && (
+            <div
+              className="tx-running-balance"
+              style={{
+                fontSize: '0.72rem',
+                whiteSpace: 'nowrap',
+                color: tx.account_balance_after < 0 ? 'var(--color-danger)' : 'var(--text-muted)',
+                fontWeight: tx.account_balance_after < 0 ? 600 : 400,
+              }}
+            >
+              餘額 {formatCurrency(tx.account_balance_after)}
+            </div>
+          )}
         </div>
         {actions && <div className="tx-actions">{actions}</div>}
       </div>
