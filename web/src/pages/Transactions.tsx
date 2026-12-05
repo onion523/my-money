@@ -9,6 +9,7 @@ import TransactionRow from '../components/TransactionRow'
 import FormulaTooltip from '../components/FormulaTooltip'
 import RecurringPresetSelect from '../components/RecurringPresetSelect'
 import { mergeRecurringPresetIntoForm, resetPresetSelectionOnTypeChange } from '../components/recurringPreset'
+import { applySharedFlagChange, filterAccountsForSharedFlag, JOINT_ACCOUNT_PERSONAL_GUARD_MSG } from '../api/jointAccountGuard'
 import {
   Plus,
   Filter,
@@ -268,17 +269,26 @@ export default function Transactions() {
     setIsCategoryManuallyChanged(true)
     setRecommendationHint(null)
     setEditingTx(tx)
-    setForm({
+    const isPaired = ['信用卡還款', '內部轉帳', 'ATM提款', '公帳代墊報銷'].includes(tx.category)
+    const initialShared = tx.is_shared !== undefined ? tx.is_shared : 1
+    const baseForm = {
       account_id: tx.account_id,
       type: tx.type,
       category: tx.category,
       amount: tx.amount.toString(),
       note: tx.note || '',
       date: tx.date,
-      is_shared: tx.is_shared !== undefined ? tx.is_shared : 1,
+      is_shared: initialShared,
       defer_to_next_statement: tx.defer_to_next_statement || 0,
-    })
-    setErrorMsg('')
+    }
+    if (!isPaired && initialShared === 0) {
+      const { nextForm, clearedJointAccount } = applySharedFlagChange(baseForm, 0, accounts)
+      setForm(nextForm)
+      setErrorMsg(clearedJointAccount ? JOINT_ACCOUNT_PERSONAL_GUARD_MSG : '')
+    } else {
+      setForm(baseForm)
+      setErrorMsg('')
+    }
     setShowModal(true)
   }
 
@@ -749,7 +759,11 @@ export default function Transactions() {
                     className={`btn ${form.is_shared === 1 ? 'btn-primary' : 'btn-secondary'}`}
                     style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, padding: '8px 12px', opacity: isEditingPaired ? 0.6 : 1, cursor: isEditingPaired ? 'not-allowed' : 'pointer' }}
                     disabled={isEditingPaired}
-                    onClick={() => !isEditingPaired && setForm(p => ({ ...p, is_shared: 1 }))}
+                    onClick={() => {
+                      if (isEditingPaired) return
+                      setErrorMsg('')
+                      setForm(p => ({ ...p, is_shared: 1 }))
+                    }}
                   >
                     <Home size={15} />
                     <span>公帳</span>
@@ -759,7 +773,12 @@ export default function Transactions() {
                     className={`btn ${form.is_shared === 0 ? 'btn-primary' : 'btn-secondary'}`}
                     style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, padding: '8px 12px', opacity: isEditingPaired ? 0.6 : 1, cursor: isEditingPaired ? 'not-allowed' : 'pointer' }}
                     disabled={isEditingPaired}
-                    onClick={() => !isEditingPaired && setForm(p => ({ ...p, is_shared: 0 }))}
+                    onClick={() => {
+                      if (isEditingPaired) return
+                      const { nextForm, clearedJointAccount } = applySharedFlagChange(form, 0, accounts)
+                      setForm(nextForm)
+                      setErrorMsg(clearedJointAccount ? JOINT_ACCOUNT_PERSONAL_GUARD_MSG : '')
+                    }}
                   >
                     <Lock size={15} />
                     <span>私帳</span>
@@ -874,7 +893,7 @@ export default function Transactions() {
                       {editingTx?.account_name || '原關聯帳戶'}
                     </option>
                   )}
-                  {accounts.map(acc => (
+                  {(isEditingPaired ? accounts : filterAccountsForSharedFlag(accounts, form.is_shared)).map(acc => (
                     <option key={acc.id} value={acc.id}>
                       {acc.type === 'cash' ? '現金' : acc.type === 'bank' ? '銀行存款帳戶' : '信用卡'} - {acc.name} ({acc.is_joint === 1 ? '公帳' : '私帳'})
                     </option>

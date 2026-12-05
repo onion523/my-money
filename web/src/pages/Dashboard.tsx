@@ -12,6 +12,7 @@ import TransactionRow from '../components/TransactionRow'
 import FormulaTooltip from '../components/FormulaTooltip'
 import RecurringPresetSelect from '../components/RecurringPresetSelect'
 import { mergeRecurringPresetIntoForm, resetPresetSelectionOnTypeChange } from '../components/recurringPreset'
+import { applySharedFlagChange, filterAccountsForSharedFlag, JOINT_ACCOUNT_PERSONAL_GUARD_MSG } from '../api/jointAccountGuard'
 import {
   AlertCircle,
   Wallet,
@@ -815,7 +816,10 @@ export default function Dashboard() {
                   type="button"
                   className={`btn ${form.is_shared === 1 ? 'btn-primary' : 'btn-secondary'}`}
                   style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, padding: '9px 12px' }}
-                  onClick={() => setForm(p => ({ ...p, is_shared: 1 }))}
+                  onClick={() => {
+                    setSubmitError('');
+                    setForm(p => ({ ...p, is_shared: 1 }));
+                  }}
                 >
                   <Home size={15} />
                   <span>公帳</span>
@@ -824,7 +828,11 @@ export default function Dashboard() {
                   type="button"
                   className={`btn ${form.is_shared === 0 ? 'btn-primary' : 'btn-secondary'}`}
                   style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, padding: '9px 12px' }}
-                  onClick={() => setForm(p => ({ ...p, is_shared: 0 }))}
+                  onClick={() => {
+                    const { nextForm, clearedJointAccount } = applySharedFlagChange(form, 0, accounts);
+                    setForm(nextForm);
+                    setSubmitError(clearedJointAccount ? JOINT_ACCOUNT_PERSONAL_GUARD_MSG : '');
+                  }}
                 >
                   <Lock size={15} />
                   <span>私帳</span>
@@ -925,7 +933,7 @@ export default function Dashboard() {
                 required
               >
                 <option value="" disabled>-- 請選擇扣款 / 存入帳戶 --</option>
-                {accounts.map(acc => (
+                {filterAccountsForSharedFlag(accounts, form.is_shared).map(acc => (
                   <option key={acc.id} value={acc.id}>
                     {acc.type === 'cash' ? '現金' : acc.type === 'bank' ? '銀行存款帳戶' : '信用卡'} - {acc.name} ({acc.is_joint === 1 ? '公帳' : '私帳'})
                   </option>

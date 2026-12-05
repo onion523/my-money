@@ -498,6 +498,13 @@ recurring.post('/', async (c) => {
   if (!name || !type || !amount || !cycle) return c.json({ success: false, error: '請填寫所有必填欄位' }, 400);
   const id = generateId();
   const sharedFlag = Number(is_shared) ? 1 : 0;
+  if (account_id && sharedFlag === 0) {
+    const acc = await c.env.DB.prepare('SELECT id, is_joint FROM accounts WHERE id = ?')
+      .bind(account_id).first<{ id: string; is_joint: number }>();
+    if (acc && Number(acc.is_joint) === 1) {
+      return c.json({ success: false, error: '家庭公用帳戶禁止設定為私帳週期項目，請改選個人私帳帳戶或切換為公帳' }, 400);
+    }
+  }
   const rawDay = Number(day_of_cycle) || 1;
   const normalizedDay = cycle === 'weekly' ? (rawDay >= 1 && rawDay <= 7 ? rawDay : 1) : Math.min(31, Math.max(1, rawDay));
   const normalizedMonth = cycle === 'weekly' || cycle === 'monthly' ? 1 : (Number(month_of_cycle) || 1);
@@ -539,6 +546,13 @@ recurring.put('/:id', async (c) => {
 
   const { name, type, amount, cycle, day_of_cycle, month_of_cycle = 1, account_id, is_shared } = await c.req.json();
   const sharedFlag = is_shared !== undefined ? (Number(is_shared) ? 1 : 0) : existing.is_shared;
+  if (account_id && sharedFlag === 0) {
+    const acc = await c.env.DB.prepare('SELECT id, is_joint FROM accounts WHERE id = ?')
+      .bind(account_id).first<{ id: string; is_joint: number }>();
+    if (acc && Number(acc.is_joint) === 1) {
+      return c.json({ success: false, error: '家庭公用帳戶禁止設定為私帳週期項目，請改選個人私帳帳戶或切換為公帳' }, 400);
+    }
+  }
   const rawDay = Number(day_of_cycle) || 1;
   const normalizedDay = cycle === 'weekly' ? (rawDay >= 1 && rawDay <= 7 ? rawDay : 1) : Math.min(31, Math.max(1, rawDay));
   const normalizedMonth = cycle === 'weekly' || cycle === 'monthly' ? 1 : (Number(month_of_cycle) || 1);

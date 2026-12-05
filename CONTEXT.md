@@ -300,6 +300,14 @@ _Avoid_: 帳戶共有 (open account ownership)、隨意覆蓋 (unrestricted acco
 個人私帳交易（is_shared = 0）嚴格僅限記錄者本人改刪；家庭公帳交易（is_shared = 1）採行「建立者與管理員共治原則」，僅該筆公帳記錄者本人與家庭管理員擁有編輯與刪除權，一般成員不可竄改其他成員所登載之公帳流水。
 _Avoid_: 自由互改 (arbitrary peer edits)、單一擁有權死鎖 (creator-only lock)
 
+**Joint Account Personal-Expense Guard (家庭公用帳戶禁止記錄私帳防線)**:
+所有家庭公用帳戶（`is_joint = 1`，涵蓋家庭共同基金銀行存款、預留金子帳戶、公款現金錢包與家庭信用卡）之餘額與待繳皆由全體成員共擔，嚴格禁止記錄為「個人私帳（`is_shared = 0`）」，避免產生對伴侶隱形卻實質扣減公款餘額的幽靈差額：
+1. **前端表單自適應過濾**：在總覽快速記帳（`Dashboard`）、收支明細新增／編輯（`Transactions`）與週期收支新增／編輯（`Recurring`）中，當歸屬為「私帳（`is_shared = 0`）」時，帳戶下拉選單直接過濾隱藏所有家庭公用帳戶（`is_joint = 1`）；若原本已選取公用帳戶再切換回「私帳」，則自動清空已選帳戶並顯示清楚提示（嚴守顯式帳戶選取原則，不自動代選他戶）。切換為「公帳（`is_shared = 1`）」時，仍完整顯示家庭公用帳戶與本人私帳帳戶以支援個人代墊公帳。
+2. **後端 API 強制校驗攔截**：`POST /transactions`、`PUT /transactions/:id`、`POST /recurring`、`PUT /recurring/:id` 強制檢查，凡 `is_shared = 0` 搭配 `is_joint = 1` 之帳戶一律回傳 `HTTP 400` 並附明確中文錯誤訊息（系統專屬成對移轉端點不經一般收支表單，不受影響）。
+3. **LINE / Telegram Bot 嚴格拒入**：對話式記帳於私帳模式下僅從本人私帳帳戶（`is_joint = 0`）中匹配；若使用者明確指定家庭公用帳戶卻記私帳，或名下無任何個人私帳帳戶，一律拒絕寫入並回覆錯誤提示（請改記公帳或指定個人帳戶），嚴禁 fallback 誤扣共同基金。
+4. **歷史資料不強制遷移**：既有歷史紀錄不自動改寫為公帳（保護原記錄者私帳隱私），交由當事人自行修正或刪除；日後若開啟該類歷史異常紀錄編輯，表單會提示並要求改選個人帳戶或改為公帳後方可儲存。
+_Avoid_: 在共同基金或家庭信用卡上記私帳導致公款憑空減少卻對伴侶隱形 (recording personal expenses on joint accounts causing invisible joint balance drift)、Bot 找不到個人帳戶時靜默 fallback 扣款共同基金 (bot silently falling back to joint account for personal expenses)、未經本人同意自動將歷史私帳公開成公帳 (auto-migrating historical personal transactions to shared without consent)
+
 **Paired System Transaction Edit & Delete Synchronization (成對轉帳／報銷／還款紀錄雙邊連動編刪)**:
 系統內部成對產生的四類移轉／平帳紀錄（`公帳代墊報銷`、`內部轉帳`、`ATM提款`、`信用卡還款`）以 `pair_tx_id` 雙向綁定轉出端與轉入端，於「收支明細 (`Transactions.tsx`)」與「家庭協同 > 報銷紀錄 (`Family.tsx`)」解除唯讀鎖定、開放編輯與刪除：
 1. **可編輯欄位限縮**：僅開放修改「金額、日期、備註」，並於同一資料庫批次中同步更新另一端流水之金額與日期，依差額校正雙邊帳戶餘額。轉出／轉入帳戶不可修改，帳戶選錯一律刪除後重記（防止報銷轉出非共同基金、收款非被報銷成員本人帳戶之越權與錯帳）。

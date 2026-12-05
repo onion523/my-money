@@ -57,13 +57,16 @@ export function parseNaturalMessage(text: string, accountNames: string[] = []): 
   let remaining = trimmed.replace(amountMatch[1], ' ');
 
   // 判斷公私帳關鍵字（公帳、公費、家用、共同 vs 私帳、個人、自用；單字「家/公」僅限獨立詞彙避免誤傷「全家/家樂福/公車」）
-  const isShared = /公帳|公費|家用|共同/i.test(remaining) || /(?:^|\s)(?:家|公)(?=\s|$)/i.test(remaining);
+  const isExplicitPersonal = /私帳|個人|自用/i.test(remaining) || /(?:^|\s)私(?=\s|$)/i.test(remaining);
+  const isShared = !isExplicitPersonal && (/公帳|公費|家用|共同/i.test(remaining) || /(?:^|\s)(?:家|公)(?=\s|$)/i.test(remaining));
 
-  // 剝離公私帳歸屬詞彙，避免污染備註 (note) 或帳戶關鍵字 (accountKeyword)
-  remaining = remaining
-    .replace(/公帳|公費|家用|共同|私帳|個人|自用/gi, ' ')
-    .replace(/(?:^|\s)(?:家|公|私)(?=\s|$)/gi, ' ')
-    .trim();
+  // 剝離公私帳歸屬詞彙，避免污染備註 (note) 或帳戶關鍵字 (accountKeyword)；若為顯式私帳則保留帳戶名稱中的「共同」字樣以便精準攔截公用帳戶
+  remaining = (isExplicitPersonal
+    ? remaining.replace(/私帳|個人|自用/gi, ' ').replace(/(?:^|\s)私(?=\s|$)/gi, ' ')
+    : remaining
+        .replace(/公帳|公費|家用|共同|私帳|個人|自用/gi, ' ')
+        .replace(/(?:^|\s)(?:家|公|私)(?=\s|$)/gi, ' ')
+  ).trim();
 
   const sortedCustomNames = [...accountNames].filter(Boolean).sort((a, b) => b.length - a.length);
   const genericAccountKeywords = ['隨身現金', '零用金', '信用卡', '刷卡', '現金', '現鈔', '錢包', '銀行', '活存', '轉帳', '存款'];
@@ -380,22 +383,39 @@ async function handleBotAction(
       return candidates.find(a => Boolean(a.is_joint) === isSharedBool) || candidates[0];
     };
 
+    // 家庭公用帳戶禁止記錄為私帳防線 (#260)：私帳模式僅允許從個人私帳帳戶 (is_joint = 0) 匹配，絕不 fallback 誤扣共同基金
+    const eligibleAccounts = isSharedBool
+      ? accounts
+      : accounts.filter(a => Number(a.is_joint) === 0);
+
+    if (!isSharedBool && kw) {
+      const personalNameMatches = eligibleAccounts.filter(a => a.name.includes(kw) || kw.includes(a.name));
+      const jointNameMatches = accounts.filter(a => Number(a.is_joint) === 1 && (a.name.includes(kw) || kw.includes(a.name)));
+      if (personalNameMatches.length === 0 && jointNameMatches.length > 0) {
+        return `家庭公用帳戶「${jointNameMatches[0].name}」禁止記錄為私帳！請在訊息中加上「公帳」，或改指定您的個人私帳帳戶。`;
+      }
+    }
+
+    if (!isSharedBool && eligibleAccounts.length === 0) {
+      return '您尚未建立個人私帳帳戶，無法記錄私帳（家庭公用帳戶禁止記私帳）。請先至網頁版建立個人帳戶，或在訊息中加上「公帳」。';
+    }
+
     // 尋找匹配帳戶：1. 自訂帳戶名稱 -> 2. 帳戶類型關鍵字 (cash / credit_card / bank) -> 3. 預設活存或首個帳戶
     let targetAccount: Account | undefined;
     if (kw) {
-      const nameMatches = accounts.filter(a => a.name.includes(kw) || kw.includes(a.name));
+      const nameMatches = eligibleAccounts.filter(a => a.name.includes(kw) || kw.includes(a.name));
       if (nameMatches.length > 0) {
         targetAccount = pickByScope(nameMatches);
       } else {
         const kwType = inferAccountType(kw);
         if (kwType) {
-          targetAccount = pickByScope(accounts.filter(a => a.type === kwType));
+          targetAccount = pickByScope(eligibleAccounts.filter(a => a.type === kwType));
         }
       }
     }
     if (!targetAccount) {
       const fallbackType = inferAccountType(text) || 'bank';
-      targetAccount = pickByScope(accounts.filter(a => a.type === fallbackType)) || accounts[0];
+      targetAccount = pickByScope(eligibleAccounts.filter(a => a.type === fallbackType)) || eligibleAccounts[0];
     }
 
     const txId = generateId();

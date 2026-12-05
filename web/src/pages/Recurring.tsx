@@ -6,6 +6,7 @@ import { formatCurrency, CYCLE_LABELS } from '../components/utils'
 import Modal from '../components/Modal'
 import ScopeTabBar from '../components/ScopeTabBar'
 import FormulaTooltip from '../components/FormulaTooltip'
+import { applySharedFlagChange, filterAccountsForSharedFlag, JOINT_ACCOUNT_PERSONAL_GUARD_MSG } from '../api/jointAccountGuard'
 import {
   AlertCircle,
   Plus,
@@ -196,7 +197,7 @@ export default function Recurring() {
   const handleOpenEdit = (item: RecurringItem) => {
     if (!canModifyRecurring(item)) return
     setEditingItem(item)
-    setForm({
+    const baseForm = {
       name: item.name,
       type: item.type,
       amount: item.amount.toString(),
@@ -205,8 +206,10 @@ export default function Recurring() {
       month_of_cycle: (item.month_of_cycle || 1).toString(),
       account_id: item.account_id || '',
       is_shared: item.is_shared ?? 0,
-    })
-    setErrorMsg('')
+    }
+    const { nextForm, clearedJointAccount } = applySharedFlagChange(baseForm, baseForm.is_shared, accounts)
+    setForm(nextForm)
+    setErrorMsg(clearedJointAccount ? JOINT_ACCOUNT_PERSONAL_GUARD_MSG : '')
     setConfirmingModalDelete(false)
     setShowModal(true)
   }
@@ -963,7 +966,7 @@ export default function Recurring() {
                 }}
               >
                 <option value="">無特定帳戶</option>
-                {accounts.map(acc => (
+                {filterAccountsForSharedFlag(accounts, form.is_shared).map(acc => (
                   <option key={acc.id} value={acc.id}>
                     {acc.name} ({acc.type === 'cash' ? '現金' : acc.type === 'bank' ? '銀行存款帳戶' : '信用卡'})
                   </option>
@@ -986,7 +989,11 @@ export default function Recurring() {
                     justifyContent: 'center',
                     gap: 6
                   }}
-                  onClick={() => setForm(p => ({ ...p, is_shared: 0 }))}
+                  onClick={() => {
+                    const { nextForm, clearedJointAccount } = applySharedFlagChange(form, 0, accounts)
+                    setForm(nextForm)
+                    setErrorMsg(clearedJointAccount ? JOINT_ACCOUNT_PERSONAL_GUARD_MSG : '')
+                  }}
                 >
                   <Lock size={14} />
                   <span>私帳</span>

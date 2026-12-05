@@ -298,10 +298,13 @@ transactions.post('/', async (c) => {
   }
   
   const acc = await c.env.DB.prepare(
-    `SELECT id, type FROM accounts WHERE id = ? AND user_id IN (${placeholders})`
-  ).bind(account_id, ...memberUserIds).first<{ id: string; type: string }>();
+    `SELECT id, type, is_joint FROM accounts WHERE id = ? AND user_id IN (${placeholders})`
+  ).bind(account_id, ...memberUserIds).first<{ id: string; type: string; is_joint: number }>();
 
   if (!acc) return c.json({ success: false, error: '帳戶不存在' }, 404);
+  if (is_shared === 0 && Number(acc.is_joint) === 1) {
+    return c.json({ success: false, error: '家庭公用帳戶禁止記錄為私帳，請改選個人私帳帳戶或切換為公帳' }, 400);
+  }
 
   const id = generateId();
   await c.env.DB.prepare(
@@ -499,9 +502,12 @@ transactions.put('/:id', async (c) => {
 
   // 驗證新帳戶權限
   const newAcc = await c.env.DB.prepare(
-    `SELECT id, type FROM accounts WHERE id = ? AND user_id IN (${placeholders})`
-  ).bind(account_id, ...memberUserIds).first<{ id: string; type: string }>();
+    `SELECT id, type, is_joint FROM accounts WHERE id = ? AND user_id IN (${placeholders})`
+  ).bind(account_id, ...memberUserIds).first<{ id: string; type: string; is_joint: number }>();
   if (!newAcc) return c.json({ success: false, error: '目標帳戶不存在或無權限' }, 404);
+  if (is_shared === 0 && Number(newAcc.is_joint) === 1) {
+    return c.json({ success: false, error: '家庭公用帳戶禁止記錄為私帳，請改選個人私帳帳戶或切換為公帳' }, 400);
+  }
 
   const oldAcc = existing.account_id === account_id
     ? newAcc
