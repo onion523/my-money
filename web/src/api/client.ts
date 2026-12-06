@@ -529,10 +529,12 @@ export const householdApi = {
     date?: string;
     note?: string;
     advance_ids?: string[];
+    direction?: 'disburse' | 'return';
   }) => post<{
     message: string;
     from_balance: number;
     to_balance: number;
+    direction?: 'disburse' | 'return';
   }>('/households/reimburse', body),
   unlinkAdvance: (id: string) => post<{ message: string }>(`/households/advances/${id}/unlink`),
   markAdvancesSettled: (body: { target_user_id: string; advance_ids: string[] }) =>
@@ -817,6 +819,8 @@ export interface HouseholdReimbursementItem {
   created_at?: string;
   amount: number;
   note: string;
+  type?: 'income' | 'expense';
+  direction?: 'disburse' | 'return';
   account_name: string;
 }
 

@@ -295,10 +295,12 @@ households.get('/advances', async (c) => {
       ORDER BY t.date DESC, t.created_at DESC, t.rowid DESC
     `).bind(...memberUserIds),
     c.env.DB.prepare(`
-      SELECT t.id, t.user_id, t.account_id, t.date, t.created_at, t.amount, t.note, COALESCE(a.name, '收款帳戶') as account_name
+      SELECT t.id, t.user_id, t.account_id, t.date, t.created_at, t.amount, t.note, t.type, COALESCE(a.name, '個人帳戶') as account_name
       FROM transactions t
       LEFT JOIN accounts a ON t.account_id = a.id
-      WHERE t.user_id IN (${placeholders}) AND t.category = '公帳代墊報銷' AND t.type = 'income'
+      WHERE t.user_id IN (${placeholders})
+        AND t.category = '公帳代墊報銷'
+        AND (a.is_joint = 0 OR a.is_joint IS NULL)
       ORDER BY t.date DESC, t.created_at DESC, t.rowid DESC
     `).bind(...memberUserIds),
     c.env.DB.prepare(`
@@ -323,8 +325,8 @@ households.get('/advances', async (c) => {
 
     // 累計公帳墊付：支出為正、退款/刷退為負之淨額
     const totalAdvanced = myTxs.reduce((s, r) => s + (r.type === 'expense' ? Number(r.amount || 0) : -Number(r.amount || 0)), 0);
-    // 累計共同基金撥款報銷總額
-    const totalReimbursed = myReimbs.reduce((s, r) => s + Number(r.amount || 0), 0);
+    // 累計共同基金淨撥款報銷總額（正向撥款 income 為正、反向繳回共同基金 expense 為負）
+    const totalReimbursed = myReimbs.reduce((s, r) => s + (r.type === 'expense' ? -Number(r.amount || 0) : Number(r.amount || 0)), 0);
 
     // 待報銷明細（未結清項目，包含未結清支出與退款抵扣）
     const advanceItems = myTxs
@@ -355,8 +357,17 @@ households.get('/advances', async (c) => {
     // 若歷史撥款大於已結清明細淨額，差額為公帳預收/溢撥款
     const unlinkedReimbursed = Math.max(0, totalReimbursed - linkedTotal);
 
-    const reimbursementItems = myReimbs.map(({ id, user_id, account_id, date, created_at, amount, note, account_name }) => ({
-      id, user_id, account_id, date, created_at, amount, note, account_name
+    const reimbursementItems = myReimbs.map(({ id, user_id, account_id, date, created_at, amount, note, type, account_name }) => ({
+      id,
+      user_id,
+      account_id,
+      date,
+      created_at,
+      amount,
+      note,
+      type,
+      direction: type === 'expense' ? 'return' : 'disburse',
+      account_name,
     }));
 
     return {
@@ -451,7 +462,7 @@ households.post('/advances/:id/unlink', async (c) => {
   return c.json({ success: true, data: { message }, message });
 });
 
-// POST /households/reimburse (從共同基金撥款報銷代墊款，支援勾選指定明細分批沖帳)
+// POST /households/reimburse (雙向報銷沖帳：disburse 共同基金撥款給成員 / return 成員繳回公帳溢收給共同基金)
 households.post('/reimburse', async (c) => {
   await ensureAccountsSchema(c.env.DB);
   const userId = c.get('userId');
@@ -459,11 +470,108 @@ households.post('/reimburse', async (c) => {
   if (!household) return c.json({ success: false, error: '尚未建立或加入家庭群組' }, 400);
 
   const body = await c.req.json();
-  const { target_user_id, from_account_id, to_account_id, amount, date = getTaipeiDateString(), note = '', advance_ids } = body;
+  const {
+    target_user_id,
+    from_account_id,
+    to_account_id,
+    amount,
+    date = getTaipeiDateString(),
+    note = '',
+    advance_ids,
+  } = body;
+  const direction: 'disburse' | 'return' = body.direction === 'return' ? 'return' : 'disburse';
   const amt = Number(amount);
 
   if (!target_user_id || !from_account_id || !to_account_id || isNaN(amt) || amt <= 0) {
-    return c.json({ success: false, error: '請填寫正確報銷資訊與金額' }, 400);
+    return c.json({ success: false, error: '請填寫正確沖帳資訊與金額' }, 400);
+  }
+
+  const placeholders = memberUserIds.map(() => '?').join(',');
+  const targetUser = await c.env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(target_user_id).first<{ name: string }>();
+  const targetName = targetUser?.name || '成員';
+
+  if (direction === 'return') {
+    // 嚴守私帳主權：反向繳回須從成員個人帳戶扣款，僅限本人操作
+    if (target_user_id !== userId) {
+      return c.json({ success: false, error: '權限不足：繳回共同基金須由該成員本人操作，無法動支他人個人私帳帳戶' }, 403);
+    }
+
+    const personalFromAcc = await c.env.DB.prepare(
+      'SELECT * FROM accounts WHERE id = ? AND user_id = ? AND is_joint = 0'
+    ).bind(from_account_id, target_user_id).first<any>();
+
+    if (!personalFromAcc || (personalFromAcc.type !== 'bank' && personalFromAcc.type !== 'cash')) {
+      return c.json({ success: false, error: '繳回扣款帳戶必須為本人之銀行存款帳戶或現金錢包' }, 400);
+    }
+    if (personalFromAcc.balance < amt) {
+      return c.json({ success: false, error: `個人帳戶餘額不足（目前餘額：NT$ ${personalFromAcc.balance.toLocaleString()}）` }, 400);
+    }
+
+    const jointToAcc = await c.env.DB.prepare(
+      `SELECT * FROM accounts WHERE id = ? AND user_id IN (${placeholders}) AND is_joint = 1`
+    ).bind(to_account_id, ...memberUserIds).first<any>();
+
+    if (!jointToAcc || (jointToAcc.type !== 'bank' && jointToAcc.type !== 'cash')) {
+      return c.json({ success: false, error: '收款帳戶必須為家庭共同基金之銀行存款帳戶或現金錢包' }, 400);
+    }
+
+    const outTxId = generateId();
+    const inTxId = generateId();
+
+    const writeStmts: any[] = [
+      c.env.DB.prepare('UPDATE accounts SET balance = balance - ? WHERE id = ?').bind(amt, from_account_id),
+      c.env.DB.prepare('UPDATE accounts SET balance = balance + ? WHERE id = ?').bind(amt, to_account_id),
+      c.env.DB.prepare(
+        'INSERT INTO transactions (id, user_id, account_id, type, category, amount, note, date, is_shared, pair_tx_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      ).bind(
+        outTxId,
+        target_user_id,
+        from_account_id,
+        'expense',
+        '公帳代墊報銷',
+        amt,
+        note ? `${note} (繳回家庭基金 ${jointToAcc.name})` : `繳回公帳收入／退款至家庭基金 (${jointToAcc.name})`,
+        date,
+        0,
+        inTxId
+      ),
+      c.env.DB.prepare(
+        'INSERT INTO transactions (id, user_id, account_id, type, category, amount, note, date, is_shared, pair_tx_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      ).bind(
+        inTxId,
+        userId,
+        to_account_id,
+        'income',
+        '公帳代墊報銷',
+        amt,
+        note ? `${note} (來自 ${targetName} ${personalFromAcc.name})` : `收到 ${targetName} 繳回公帳款項 (${personalFromAcc.name})`,
+        date,
+        1,
+        outTxId
+      ),
+    ];
+
+    if (Array.isArray(advance_ids) && advance_ids.length > 0) {
+      for (const advId of advance_ids) {
+        writeStmts.push(
+          c.env.DB.prepare(
+            'UPDATE transactions SET reimbursement_id = ? WHERE id = ? AND user_id = ?'
+          ).bind(outTxId, advId, target_user_id)
+        );
+      }
+    }
+
+    await c.env.DB.batch(writeStmts);
+
+    return c.json({
+      success: true,
+      data: {
+        message: `成功將公帳淨溢收 NT$ ${amt.toLocaleString()} 繳回家庭共同基金（${jointToAcc.name}）！`,
+        from_balance: personalFromAcc.balance - amt,
+        to_balance: jointToAcc.balance + amt,
+        direction: 'return',
+      }
+    });
   }
 
   // 受限自律報銷防線：一般成員僅能為本人代墊款執行撥款報銷
@@ -471,7 +579,6 @@ households.post('/reimburse', async (c) => {
     return c.json({ success: false, error: '權限不足：一般成員僅能為本人代墊款執行撥款報銷，無法動支撥款給其他成員' }, 403);
   }
 
-  const placeholders = memberUserIds.map(() => '?').join(',');
   const fromAcc = await c.env.DB.prepare(
     `SELECT * FROM accounts WHERE id = ? AND user_id IN (${placeholders}) AND is_joint = 1`
   ).bind(from_account_id, ...memberUserIds).first<any>();
@@ -493,9 +600,6 @@ households.post('/reimburse', async (c) => {
   if (toAcc.type !== 'bank' && toAcc.type !== 'cash') {
     return c.json({ success: false, error: '收款帳戶必須為銀行存款帳戶或現金錢包' }, 400);
   }
-
-  const targetUser = await c.env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(target_user_id).first<{ name: string }>();
-  const targetName = targetUser?.name || '成員';
 
   const outTxId = generateId();
   const inTxId = generateId();
@@ -529,7 +633,8 @@ households.post('/reimburse', async (c) => {
     data: {
       message: `成功從共同基金撥款報銷 NT$ ${amt.toLocaleString()} 給 ${targetName}！`,
       from_balance: fromAcc.balance - amt,
-      to_balance: toAcc.balance + amt
+      to_balance: toAcc.balance + amt,
+      direction: 'disburse',
     }
   });
 });

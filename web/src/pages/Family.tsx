@@ -270,20 +270,39 @@ export default function Family() {
     }
   }
 
+  const computeAdvancesNet = (items: any[], ids: string[]) =>
+    items
+      .filter((it: any) => ids.includes(it.id))
+      .reduce((s: number, it: any) => s + (it.type === 'income' ? -Number(it.amount || 0) : Number(it.amount || 0)), 0)
+
+  const syncReimburseAmountAndNote = (items: any[], nextIds: string[], userName: string) => {
+    const net = computeAdvancesNet(items, nextIds)
+    const disburseDefault = `家庭共同基金撥款報銷 ${userName} 代墊公帳`
+    const returnDefault = `${userName} 繳回公帳收入／退款至家庭共同基金`
+    setReimburseForm(p => {
+      const nextNote = (p.note === disburseDefault || p.note === returnDefault || !p.note)
+        ? (net < 0 ? returnDefault : disburseDefault)
+        : p.note
+      return { ...p, amount: Math.abs(net).toString(), note: nextNote }
+    })
+  }
+
   const handleOpenReimburse = (adv: any) => {
     setReimburseModalTarget(adv)
     const items = adv.advance_items || []
     const allIds = items.map((it: any) => it.id)
     setSelectedAdvanceIds(allIds)
 
-    const totalAmt = Math.max(0, items.reduce((s: number, it: any) => s + (it.type === 'income' ? -it.amount : it.amount), 0))
+    const totalNet = computeAdvancesNet(items, allIds)
 
     setReimburseForm({
       from_account_id: jointAccounts[0]?.id || '',
       to_account_id: adv.receiving_accounts?.[0]?.id || '',
-      amount: totalAmt.toString(),
+      amount: Math.abs(totalNet).toString(),
       date: today(),
-      note: `家庭共同基金撥款報銷 ${adv.user_name} 代墊公帳`,
+      note: totalNet < 0
+        ? `${adv.user_name} 繳回公帳收入／退款至家庭共同基金`
+        : `家庭共同基金撥款報銷 ${adv.user_name} 代墊公帳`,
     })
     setReimburseError('')
   }
@@ -298,8 +317,7 @@ export default function Family() {
       nextIds = [...selectedAdvanceIds, id]
     }
     setSelectedAdvanceIds(nextIds)
-    const newAmt = Math.max(0, items.filter((it: any) => nextIds.includes(it.id)).reduce((s: number, it: any) => s + (it.type === 'income' ? -it.amount : it.amount), 0))
-    setReimburseForm(p => ({ ...p, amount: newAmt.toString() }))
+    syncReimburseAmountAndNote(items, nextIds, reimburseModalTarget.user_name)
   }
 
   const toggleSelectAllAdvances = () => {
@@ -311,8 +329,7 @@ export default function Family() {
     } else {
       const allIds = items.map((it: any) => it.id)
       setSelectedAdvanceIds(allIds)
-      const newAmt = Math.max(0, items.reduce((s: number, it: any) => s + (it.type === 'income' ? -it.amount : it.amount), 0))
-      setReimburseForm(p => ({ ...p, amount: newAmt.toString() }))
+      syncReimburseAmountAndNote(items, allIds, reimburseModalTarget.user_name)
     }
   }
 
@@ -330,8 +347,7 @@ export default function Family() {
       nextIds = Array.from(new Set([...selectedAdvanceIds, ...accIds]))
     }
     setSelectedAdvanceIds(nextIds)
-    const newAmt = Math.max(0, items.filter((it: any) => nextIds.includes(it.id)).reduce((s: number, it: any) => s + (it.type === 'income' ? -it.amount : it.amount), 0))
-    setReimburseForm(p => ({ ...p, amount: newAmt.toString() }))
+    syncReimburseAmountAndNote(items, nextIds, reimburseModalTarget.user_name)
   }
 
   const selectOnlyAccount = (accName: string) => {
@@ -340,9 +356,15 @@ export default function Family() {
     const accItems = items.filter((it: any) => (it.account_name || '個人帳戶') === accName)
     const accIds = accItems.map((it: any) => it.id)
     setSelectedAdvanceIds(accIds)
-    const newAmt = Math.max(0, accItems.reduce((s: number, it: any) => s + (it.type === 'income' ? -it.amount : it.amount), 0))
-    setReimburseForm(p => ({ ...p, amount: newAmt.toString() }))
+    syncReimburseAmountAndNote(items, accIds, reimburseModalTarget.user_name)
   }
+
+  const selectedAdvancesNet = reimburseModalTarget
+    ? computeAdvancesNet(reimburseModalTarget.advance_items || [], selectedAdvanceIds)
+    : 0
+  const isReturnMode = selectedAdvancesNet < 0
+  const isZeroNet = selectedAdvanceIds.length > 0 && selectedAdvancesNet === 0
+  const isReturnBlockedByOwner = isReturnMode && user?.id !== reimburseModalTarget?.user_id
 
   const handleReimburseSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -351,8 +373,12 @@ export default function Family() {
 
     const { from_account_id, to_account_id, amount, date, note } = reimburseForm
     const amt = parseFloat(amount)
+    if (isReturnBlockedByOwner) {
+      setReimburseError('反向繳回共同基金須由該成員本人操作（不可動支他人個人私帳帳戶）')
+      return
+    }
     if (!from_account_id || !to_account_id || isNaN(amt) || amt <= 0) {
-      setReimburseError('請選擇撥款公帳、收款帳戶並確認報銷金額大於 0')
+      setReimburseError(isReturnMode ? '請選擇個人扣款帳戶、共同基金收款帳戶並確認繳回金額大於 0' : '請選擇撥款公帳、收款帳戶並確認報銷金額大於 0')
       return
     }
 
@@ -365,18 +391,19 @@ export default function Family() {
       setReimbursing(true)
       const res = await householdApi.reimburse({
         target_user_id: reimburseModalTarget.user_id,
-        from_account_id,
-        to_account_id,
+        from_account_id: isReturnMode ? to_account_id : from_account_id,
+        to_account_id: isReturnMode ? from_account_id : to_account_id,
         amount: amt,
         date,
         note,
         advance_ids: selectedAdvanceIds,
+        direction: isReturnMode ? 'return' : 'disburse',
       })
       setReimburseModalTarget(null)
       await loadData()
-      alert(res?.message || '撥款報銷成功！')
+      alert(res?.message || (isReturnMode ? '繳回共同基金成功！' : '撥款報銷成功！'))
     } catch (err: any) {
-      setReimburseError(err.message || '報銷失敗')
+      setReimburseError(err.message || (isReturnMode ? '繳回失敗' : '報銷失敗'))
     } finally {
       setReimbursing(false)
     }
@@ -694,14 +721,18 @@ export default function Family() {
                           </div>
 
                           <div className="family-adv-btn-group">
-                            {adv.pending_reimburse > 0 && (data.myRole === 'admin' || user?.id === adv.user_id) && (
+                            {advanceItems.length > 0 && (data.myRole === 'admin' || user?.id === adv.user_id) && (
                               <button
                                 className="btn btn-primary"
                                 onClick={() => handleOpenReimburse(adv)}
                                 style={{ padding: '7px 14px', fontSize: '0.9rem' }}
                               >
                                 <ArrowRightLeft size={15} style={{ marginRight: 4 }} />
-                                報銷沖帳
+                                {adv.pending_reimburse > 0
+                                  ? '報銷沖帳'
+                                  : adv.pending_reimburse < 0
+                                    ? '繳回共同基金'
+                                    : '結清沖帳'}
                               </button>
                             )}
 
@@ -1058,12 +1089,20 @@ export default function Family() {
                                     <div className="fb-cell-date">{formatTxDateTime(item.date, item.created_at)}</div>
                                     <div className="fb-cell-account" style={{ fontWeight: 600 }}>{item.account_name}</div>
                                     <div className="fb-cell-main">
-                                      <span className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                                        {item.note || '撥款報銷代墊款'}
+                                      <span className="text-xs" style={{ color: 'var(--text-secondary)', display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                        {(item.direction === 'return' || item.type === 'expense') && (
+                                          <span className="badge" style={{ background: 'rgba(245, 158, 11, 0.15)', color: 'var(--color-amber-text)', fontSize: '0.68rem', padding: '1px 6px' }}>
+                                            繳回共同基金
+                                          </span>
+                                        )}
+                                        <span>{item.note || ((item.direction === 'return' || item.type === 'expense') ? '繳回公帳款項至家庭基金' : '撥款報銷代墊款')}</span>
                                       </span>
                                     </div>
-                                    <div className="fb-cell-amount" style={{ color: 'var(--color-success)' }}>
-                                      +{formatCurrency(item.amount)}
+                                    <div
+                                      className="fb-cell-amount"
+                                      style={{ color: (item.direction === 'return' || item.type === 'expense') ? 'var(--color-amber-text)' : 'var(--color-success)' }}
+                                    >
+                                      {(item.direction === 'return' || item.type === 'expense') ? '-' : '+'}{formatCurrency(item.amount)}
                                     </div>
                                     <div className="fb-cell-action">
                                       {(data?.myRole === 'admin' || user?.id === adv.user_id) && (
@@ -1202,19 +1241,31 @@ export default function Family() {
         </Modal>
       )}
 
-      {/* 共同基金撥款報銷 Modal */}
+      {/* 共同基金雙向報銷沖帳 Modal */}
       {reimburseModalTarget && (
         <Modal
           maxWidth={720}
           onClose={() => setReimburseModalTarget(null)}
-          title={`從共同基金撥款報銷給 ${reimburseModalTarget.user_name}`}
+          title={isReturnMode
+            ? `由 ${reimburseModalTarget.user_name} 繳回公帳款項至共同基金`
+            : `從共同基金撥款報銷給 ${reimburseModalTarget.user_name}`}
         >
           <form onSubmit={handleReimburseSubmit}>
             {reimburseError && <div className="alert alert-danger" style={{ marginBottom: 14 }}>{reimburseError}</div>}
 
-            <div style={{ background: 'rgba(59, 130, 246, 0.12)', border: '1px solid rgba(59, 130, 246, 0.3)', borderRadius: 8, padding: '10px 14px', marginBottom: 16, fontSize: '0.85rem', color: 'var(--color-blue-text)' }}>
+            <div style={{
+              background: isReturnMode ? 'rgba(245, 158, 11, 0.12)' : 'rgba(59, 130, 246, 0.12)',
+              border: isReturnMode ? '1px solid rgba(245, 158, 11, 0.35)' : '1px solid rgba(59, 130, 246, 0.3)',
+              borderRadius: 8,
+              padding: '10px 14px',
+              marginBottom: 16,
+              fontSize: '0.85rem',
+              color: isReturnMode ? 'var(--color-amber-text)' : 'var(--color-blue-text)'
+            }}>
               <Lightbulb size={15} style={{ display: 'inline', verticalAlign: 'middle', marginRight: 4 }} />
-              勾選本次要報銷沖帳的代墊項目，系統將自動加總金額並從家庭共同基金撥入個人帳戶，結清之項目將從待報銷清單中移出！
+              {isReturnMode
+                ? `目前勾選之公帳收入／退款大於代墊支出（淨額 ${formatCurrency(selectedAdvancesNet)}），已自動切換為「繳回共同基金」模式，將從個人帳戶轉回家庭共同基金並結清勾選明細。`
+                : '勾選本次要報銷沖帳的代墊項目（公帳退款／收入將作為負項計入淨額），系統將自動加總並從家庭共同基金撥入個人帳戶，結清之項目將從待報銷清單中移出！'}
             </div>
 
             {/* 待報銷代墊明細勾選清單（依墊付帳戶分組、支援單筆與整戶勾選） */}
@@ -1420,7 +1471,26 @@ export default function Family() {
               })()}
               <div className="text-xs flex items-center justify-between" style={{ marginTop: 6, color: 'var(--text-secondary)', flexWrap: 'wrap', gap: 6 }}>
                 <span>已勾選：<strong>{selectedAdvanceIds.length}</strong> 筆</span>
-                <span>勾選項目合計：<strong style={{ color: 'var(--color-success)', fontSize: '0.95rem' }}>{formatCurrency(parseFloat(reimburseForm.amount) || 0)}</strong></span>
+                <span>
+                  勾選項目合計：
+                  <strong style={{
+                    color: isReturnMode ? 'var(--color-amber-text)' : 'var(--color-success)',
+                    fontSize: '0.95rem',
+                    marginLeft: 4
+                  }}>
+                    {formatCurrency(selectedAdvancesNet)}
+                  </strong>
+                  {isReturnMode && (
+                    <span style={{ marginLeft: 6, color: 'var(--color-amber-text)', fontWeight: 600 }}>
+                      （應繳回共同基金 {formatCurrency(Math.abs(selectedAdvancesNet))}）
+                    </span>
+                  )}
+                  {isZeroNet && (
+                    <span style={{ marginLeft: 6, color: 'var(--text-secondary)' }}>
+                      （正負剛好相抵，可直接點「已額外處理」移出）
+                    </span>
+                  )}
+                </span>
               </div>
               <div
                 style={{
@@ -1461,43 +1531,89 @@ export default function Family() {
               </div>
             </div>
 
-            <div className="form-group">
-              <label className="form-label">撥款公帳 (家庭共同基金)</label>
-              <select
-                className="input"
-                value={reimburseForm.from_account_id}
-                onChange={e => setReimburseForm(p => ({ ...p, from_account_id: e.target.value }))}
-                required
-              >
-                <option value="" disabled>-- 請選擇家庭共同基金帳戶 --</option>
-                {jointAccounts.map(j => (
-                  <option key={j.id} value={j.id}>
-                    {j.name} (目前家庭共同基金餘額: {formatCurrency(j.balance)})
-                  </option>
-                ))}
-              </select>
-            </div>
+            {isReturnBlockedByOwner && (
+              <div className="alert alert-danger" style={{ marginBottom: 14, fontSize: '0.84rem' }}>
+                反向繳回共同基金將從 {reimburseModalTarget.user_name} 的個人私帳帳戶扣款，依私帳主權規範僅限 {reimburseModalTarget.user_name} 本人操作（或使用「已額外處理・移出清單」）。
+              </div>
+            )}
 
-            <div className="form-group">
-              <label className="form-label">撥入收款帳戶 ({reimburseModalTarget.user_name} 的個人帳戶/皮夾)</label>
-              <select
-                className="input"
-                value={reimburseForm.to_account_id}
-                onChange={e => setReimburseForm(p => ({ ...p, to_account_id: e.target.value }))}
-                required
-              >
-                <option value="" disabled>-- 請選擇收款個人帳戶 --</option>
-                {(reimburseModalTarget.receiving_accounts || []).map((a: any) => (
-                  <option key={a.id} value={a.id}>
-                    {a.type === 'cash' ? '現金' : '銀行'} - {a.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {isReturnMode ? (
+              <>
+                <div className="form-group">
+                  <label className="form-label">繳回扣款帳戶 ({reimburseModalTarget.user_name} 的個人帳戶/皮夾)</label>
+                  <select
+                    className="input"
+                    value={reimburseForm.to_account_id}
+                    onChange={e => setReimburseForm(p => ({ ...p, to_account_id: e.target.value }))}
+                    required
+                  >
+                    <option value="" disabled>-- 請選擇扣款個人帳戶 --</option>
+                    {(reimburseModalTarget.receiving_accounts || []).map((a: any) => (
+                      <option key={a.id} value={a.id}>
+                        {a.type === 'cash' ? '現金' : '銀行'} - {a.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">收款公帳 (家庭共同基金)</label>
+                  <select
+                    className="input"
+                    value={reimburseForm.from_account_id}
+                    onChange={e => setReimburseForm(p => ({ ...p, from_account_id: e.target.value }))}
+                    required
+                  >
+                    <option value="" disabled>-- 請選擇家庭共同基金帳戶 --</option>
+                    {jointAccounts.map(j => (
+                      <option key={j.id} value={j.id}>
+                        {j.name} (目前家庭共同基金餘額: {formatCurrency(j.balance)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="form-group">
+                  <label className="form-label">撥款公帳 (家庭共同基金)</label>
+                  <select
+                    className="input"
+                    value={reimburseForm.from_account_id}
+                    onChange={e => setReimburseForm(p => ({ ...p, from_account_id: e.target.value }))}
+                    required
+                  >
+                    <option value="" disabled>-- 請選擇家庭共同基金帳戶 --</option>
+                    {jointAccounts.map(j => (
+                      <option key={j.id} value={j.id}>
+                        {j.name} (目前家庭共同基金餘額: {formatCurrency(j.balance)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">撥入收款帳戶 ({reimburseModalTarget.user_name} 的個人帳戶/皮夾)</label>
+                  <select
+                    className="input"
+                    value={reimburseForm.to_account_id}
+                    onChange={e => setReimburseForm(p => ({ ...p, to_account_id: e.target.value }))}
+                    required
+                  >
+                    <option value="" disabled>-- 請選擇收款個人帳戶 --</option>
+                    {(reimburseModalTarget.receiving_accounts || []).map((a: any) => (
+                      <option key={a.id} value={a.id}>
+                        {a.type === 'cash' ? '現金' : '銀行'} - {a.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            )}
 
             <div className="grid grid-2 gap-sm">
               <div className="form-group">
-                <label className="form-label">報銷金額 (NT$)</label>
+                <label className="form-label">{isReturnMode ? '繳回金額 (NT$)' : '報銷金額 (NT$)'}</label>
                 <input
                   type="number"
                   step="any"
@@ -1509,7 +1625,7 @@ export default function Family() {
                 />
               </div>
               <div className="form-group">
-                <label className="form-label">撥款日期</label>
+                <label className="form-label">{isReturnMode ? '繳回日期' : '撥款日期'}</label>
                 <input
                   type="date"
                   className="input"
@@ -1546,8 +1662,14 @@ export default function Family() {
               >
                 {markingSettled ? '移出處理中...' : '已額外處理 (僅移出清單)'}
               </button>
-              <button type="submit" className="btn btn-primary reimb-submit-btn" disabled={reimbursing || markingSettled}>
-                {reimbursing ? '撥款報銷中...' : '確認撥款沖帳'}
+              <button
+                type="submit"
+                className="btn btn-primary reimb-submit-btn"
+                disabled={reimbursing || markingSettled || isZeroNet || isReturnBlockedByOwner}
+              >
+                {reimbursing
+                  ? (isReturnMode ? '繳回處理中...' : '撥款報銷中...')
+                  : (isReturnMode ? '確認繳回共同基金' : '確認撥款沖帳')}
               </button>
             </div>
           </form>
