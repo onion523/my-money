@@ -2,7 +2,7 @@ import { DashboardSkeleton } from '../components/Skeleton'
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useStore } from '../store/useStore'
-import { accountsApi, txApi, goalsApi, budgetsApi, recurringApi, Account, Transaction, RecurringItem, BudgetSummary } from '../api/client'
+import { accountsApi, txApi, goalsApi, budgetsApi, recurringApi, quickPresetsApi, Account, Transaction, RecurringItem, QuickEntryPreset, BudgetSummary } from '../api/client'
 import { formatCurrency, formatDate, today, thisMonth, getGreeting, CATEGORIES, buildHistoryMemo, recommendCategory, compareTransactionsNewestFirst } from '../components/utils'
 import { GoalIcon, CategoryIcon } from '../components/icons'
 import ScopeTabBar from '../components/ScopeTabBar'
@@ -11,7 +11,10 @@ import ProgressBar from '../components/ProgressBar'
 import TransactionRow from '../components/TransactionRow'
 import FormulaTooltip from '../components/FormulaTooltip'
 import RecurringPresetSelect from '../components/RecurringPresetSelect'
+import QuickPresetChips from '../components/QuickPresetChips'
+import QuickPresetsManagerModal from '../components/QuickPresetsManagerModal'
 import { mergeRecurringPresetIntoForm, resetPresetSelectionOnTypeChange } from '../components/recurringPreset'
+import { applyQuickEntryPreset, buildQuickPresetPayloadFromForm, filterQuickPresetsByScope } from '../components/quickEntryPreset'
 import { applySharedFlagChange, filterAccountsForSharedFlag, JOINT_ACCOUNT_PERSONAL_GUARD_MSG } from '../api/jointAccountGuard'
 import {
   AlertCircle,
@@ -45,6 +48,12 @@ export default function Dashboard() {
   const [goalsList, setGoalsList] = useState<any[]>([])
   const [recurringItems, setRecurringItems] = useState<RecurringItem[]>([])
   const [selectedRecurringId, setSelectedRecurringId] = useState('')
+  const [quickPresets, setQuickPresets] = useState<QuickEntryPreset[]>([])
+  const [activePresetId, setActivePresetId] = useState<string | null>(null)
+  const [showPresetsManager, setShowPresetsManager] = useState(false)
+  const [saveAsPreset, setSaveAsPreset] = useState(false)
+  const [allAccounts, setAllAccounts] = useState<Account[]>([])
+  const amountInputRef = useRef<HTMLInputElement | null>(null)
   const [monthlyStats, setMonthlyStats] = useState<any[]>([])
   const [viewScope, setViewScope] = useState<'all' | 'household' | 'personal'>('all')
   const hasLoadedStaticRef = useRef(false)
@@ -85,7 +94,7 @@ export default function Dashboard() {
       const currentYear = currentMonthStr.slice(0, 4)
       const shouldFetchStatic = forceStatic || !hasLoadedStaticRef.current
 
-      const [bal, accs, txs, monthlyData, budsRes, g, recs] = await Promise.all([
+      const [bal, accs, txs, monthlyData, budsRes, g, recs, presetsRes, allAccs] = await Promise.all([
         accountsApi.balance(scope),
         accountsApi.list(scope),
         txApi.list({ limit: '10', scope }),
@@ -93,10 +102,17 @@ export default function Dashboard() {
         budgetsApi.listWithSummary(currentMonthStr, scope),
         shouldFetchStatic ? goalsApi.list() : Promise.resolve(null),
         shouldFetchStatic ? recurringApi.list('all').catch(() => []) : Promise.resolve(null),
+        shouldFetchStatic ? quickPresetsApi.list().catch(() => []) : Promise.resolve(null),
+        shouldFetchStatic ? accountsApi.list('all').catch(() => null) : Promise.resolve(null),
       ])
 
       if (bal) setBalance(bal)
       setAccounts(accs)
+      if (scope === 'all') {
+        setAllAccounts(accs)
+      } else if (allAccs !== null) {
+        setAllAccounts(allAccs)
+      }
       setTransactions(txs)
       setMonthlyStats(monthlyData)
       if (budsRes !== null) {
@@ -105,6 +121,7 @@ export default function Dashboard() {
       }
       if (g !== null) setGoalsList(g)
       if (recs !== null) setRecurringItems(recs)
+      if (presetsRes !== null) setQuickPresets(presetsRes)
       if (shouldFetchStatic) hasLoadedStaticRef.current = true
     } catch (e: any) {
       console.error('Failed to load dashboard data:', e)
@@ -142,8 +159,18 @@ export default function Dashboard() {
         date: form.date,
         is_shared: form.is_shared,
       })
+      if (saveAsPreset) {
+        const createdPreset = await quickPresetsApi
+          .create(buildQuickPresetPayloadFromForm(form))
+          .catch(() => null)
+        if (createdPreset) {
+          setQuickPresets(prev => [...prev, createdPreset])
+        }
+      }
       setShowAddModal(false)
       setSelectedRecurringId('')
+      setActivePresetId(null)
+      setSaveAsPreset(false)
       setIsCategoryManuallyChanged(false)
       setRecommendationHint(null)
       setForm(p => ({ ...p, amount: '', note: '', date: today() }))
@@ -224,8 +251,45 @@ export default function Dashboard() {
       </div>
 
       {/* 帳本視角切換器 */}
-      <div style={{ marginBottom: 20 }}>
+      <div style={{ marginBottom: 16 }}>
         <ScopeTabBar scope={viewScope} onChange={setViewScope} />
+      </div>
+
+      {/* 常用記帳快捷列 (ADR-0049：隨視角頁籤過濾，空狀態顯示引導) */}
+      <div style={{ marginBottom: 20 }}>
+        <QuickPresetChips
+          presets={filterQuickPresetsByScope(quickPresets, viewScope)}
+          onSelect={(preset) => {
+            const modalAccounts = allAccounts.length > 0 ? allAccounts : accounts
+            const applied = applyQuickEntryPreset({ preset, availableAccounts: modalAccounts })
+            setSelectedRecurringId('')
+            setActivePresetId(preset.id)
+            setSaveAsPreset(false)
+            setSubmitError('')
+            setIsCategoryManuallyChanged(true)
+            setRecommendationHint(null)
+            setForm(p => ({
+              ...p,
+              type: applied.type,
+              category: applied.category,
+              is_shared: applied.is_shared,
+              note: applied.note,
+              amount: applied.amount,
+              account_id: applied.account_id,
+              date: today(),
+            }))
+            setShowAddModal(true)
+            if (applied.shouldFocusAmount) {
+              setTimeout(() => amountInputRef.current?.focus(), 60)
+            }
+          }}
+          onManage={() => setShowPresetsManager(true)}
+          emptyLabel={
+            quickPresets.length === 0
+              ? '建立常用記帳選項（如早餐、加油、超市採買），日後一鍵帶入快速記帳'
+              : `目前「${viewScope === 'household' ? '家庭公帳' : '個人私帳'}」視角下無對應常用選項`
+          }
+        />
       </div>
 
       {/* 核心資產/可動用資訊欄位 */}
@@ -801,13 +865,40 @@ export default function Dashboard() {
 
       {/* 快速記帳彈窗 */}
       {showAddModal && (
-        <Modal title="快速記帳" onClose={() => { setShowAddModal(false); setSelectedRecurringId(''); setIsCategoryManuallyChanged(false); setRecommendationHint(null); }}>
+        <Modal title="快速記帳" onClose={() => { setShowAddModal(false); setSelectedRecurringId(''); setActivePresetId(null); setSaveAsPreset(false); setIsCategoryManuallyChanged(false); setRecommendationHint(null); }}>
           {submitError && (
             <div style={{ background: 'rgba(255,107,107,0.1)', border: '1px solid var(--color-danger)', borderRadius: 8, padding: '8px 12px', marginBottom: 14, color: 'var(--color-danger)', fontSize: '0.85rem' }}>
               {submitError}
             </div>
           )}
           <form onSubmit={handleQuickAdd} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {/* 常用記帳選項快捷套用 (ADR-0049) */}
+            <QuickPresetChips
+              presets={quickPresets}
+              activePresetId={activePresetId}
+              onSelect={(preset) => {
+                const modalAccounts = allAccounts.length > 0 ? allAccounts : accounts
+                const applied = applyQuickEntryPreset({ preset, availableAccounts: modalAccounts })
+                setSelectedRecurringId('')
+                setActivePresetId(preset.id)
+                setSubmitError('')
+                setIsCategoryManuallyChanged(true)
+                setRecommendationHint(null)
+                setForm(p => ({
+                  ...p,
+                  type: applied.type,
+                  category: applied.category,
+                  is_shared: applied.is_shared,
+                  note: applied.note,
+                  amount: applied.amount,
+                  account_id: applied.account_id,
+                }))
+                if (applied.shouldFocusAmount) {
+                  setTimeout(() => amountInputRef.current?.focus(), 0)
+                }
+              }}
+              onManage={() => setShowPresetsManager(true)}
+            />
             {/* 帳本歸屬選擇器 (公帳 / 個人私帳) */}
             <div className="input-group">
               <label className="input-label" style={{ marginBottom: 6, fontWeight: 600 }}>帳本歸屬</label>
@@ -880,6 +971,7 @@ export default function Dashboard() {
             <div className="input-group">
               <label className="input-label">金額 (NT$)</label>
               <input
+                ref={amountInputRef}
                 id="quick-amount"
                 className="input"
                 type="number"
@@ -933,7 +1025,7 @@ export default function Dashboard() {
                 required
               >
                 <option value="" disabled>-- 請選擇扣款 / 存入帳戶 --</option>
-                {filterAccountsForSharedFlag(accounts, form.is_shared).map(acc => (
+                {filterAccountsForSharedFlag(allAccounts.length > 0 ? allAccounts : accounts, form.is_shared).map(acc => (
                   <option key={acc.id} value={acc.id}>
                     {acc.type === 'cash' ? '現金' : acc.type === 'bank' ? '銀行存款帳戶' : '信用卡'} - {acc.name} ({acc.is_joint === 1 ? '公帳' : '私帳'})
                   </option>
@@ -982,17 +1074,47 @@ export default function Dashboard() {
               />
             </div>
 
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                fontSize: '0.85rem',
+                color: 'var(--text-secondary)',
+                cursor: 'pointer',
+                userSelect: 'none',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={saveAsPreset}
+                onChange={e => setSaveAsPreset(e.target.checked)}
+                style={{ width: 16, height: 16, cursor: 'pointer' }}
+              />
+              <span>同時存為常用記帳選項</span>
+            </label>
+
             <button
               id="quick-submit"
               type="submit"
               className="btn btn-primary btn-full btn-lg"
               disabled={submitting}
-              style={{ marginTop: 8 }}
+              style={{ marginTop: 4 }}
             >
               {submitting ? '記錄中...' : '確認記錄'}
             </button>
           </form>
         </Modal>
+      )}
+
+      {/* 管理常用記帳選項彈窗 */}
+      {showPresetsManager && (
+        <QuickPresetsManagerModal
+          presets={quickPresets}
+          accounts={allAccounts.length > 0 ? allAccounts : accounts}
+          onClose={() => setShowPresetsManager(false)}
+          onChanged={setQuickPresets}
+        />
       )}
     </div>
   )

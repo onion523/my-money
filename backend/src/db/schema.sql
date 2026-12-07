@@ -262,3 +262,20 @@ CREATE TABLE IF NOT EXISTS password_reset_otps (
 
 CREATE INDEX IF NOT EXISTS idx_reset_otp_user ON password_reset_otps(user_id, created_at);
 
+-- 常用記帳選項 (ADR-0049：嚴格個人私有隔離，支援選填金額與帳戶綁定)
+CREATE TABLE IF NOT EXISTS quick_entry_presets (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL CHECK(type IN ('expense', 'income')),
+  category TEXT NOT NULL,
+  amount REAL DEFAULT NULL,
+  note TEXT DEFAULT '',
+  is_shared INTEGER NOT NULL DEFAULT 0,
+  account_id TEXT DEFAULT NULL REFERENCES accounts(id) ON DELETE SET NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_quick_entry_presets_user_order ON quick_entry_presets(user_id, sort_order, created_at);
+

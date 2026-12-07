@@ -14,6 +14,7 @@ import forecast from './handlers/forecast';
 import exportRouter from './handlers/export';
 import households from './handlers/households';
 import bot from './handlers/bot';
+import quickPresets from './handlers/quickPresets';
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -56,6 +57,7 @@ app.route('/forecast', forecast);
 app.route('/export', exportRouter);
 app.route('/households', households);
 app.route('/bot', bot);
+app.route('/quick-presets', quickPresets);
 
 // 404
 app.notFound((c) => c.json({ success: false, error: 'Not found' }, 404));

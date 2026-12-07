@@ -96,6 +96,21 @@ export interface Budget {
   is_shared?: number;
 }
 
+export interface QuickEntryPreset {
+  id: string;
+  user_id: string;
+  name: string;
+  type: 'income' | 'expense';
+  category: string;
+  amount: number | null;
+  note: string;
+  is_shared: number;
+  account_id: string | null;
+  account_name?: string | null;
+  sort_order: number;
+  created_at: string;
+}
+
 export interface Household {
   id: string;
   name: string;

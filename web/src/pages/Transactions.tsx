@@ -1,6 +1,6 @@
 import { Skeleton, TransactionsSkeleton } from '../components/Skeleton'
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
-import { txApi, accountsApi, exportApi, householdApi, recurringApi, Transaction, Account, TransactionRangeSummary, RecurringItem } from '../api/client'
+import { txApi, accountsApi, exportApi, householdApi, recurringApi, quickPresetsApi, Transaction, Account, TransactionRangeSummary, RecurringItem, QuickEntryPreset } from '../api/client'
 import { useStore } from '../store/useStore'
 import { formatCurrency, formatDate, today, thisMonth, CATEGORIES, buildHistoryMemo, recommendCategory, compareTransactionsNewestFirst } from '../components/utils'
 import Modal from '../components/Modal'
@@ -8,7 +8,10 @@ import ScopeTabBar from '../components/ScopeTabBar'
 import TransactionRow from '../components/TransactionRow'
 import FormulaTooltip from '../components/FormulaTooltip'
 import RecurringPresetSelect from '../components/RecurringPresetSelect'
+import QuickPresetChips from '../components/QuickPresetChips'
+import QuickPresetsManagerModal from '../components/QuickPresetsManagerModal'
 import { mergeRecurringPresetIntoForm, resetPresetSelectionOnTypeChange } from '../components/recurringPreset'
+import { applyQuickEntryPreset, buildQuickPresetPayloadFromForm } from '../components/quickEntryPreset'
 import { applySharedFlagChange, filterAccountsForSharedFlag, JOINT_ACCOUNT_PERSONAL_GUARD_MSG } from '../api/jointAccountGuard'
 import {
   Plus,
@@ -40,6 +43,11 @@ export default function Transactions() {
   const [accounts, setAccounts] = useState<Account[]>([])
   const [recurringItems, setRecurringItems] = useState<RecurringItem[]>([])
   const [selectedRecurringId, setSelectedRecurringId] = useState('')
+  const [quickPresets, setQuickPresets] = useState<QuickEntryPreset[]>([])
+  const [activePresetId, setActivePresetId] = useState<string | null>(null)
+  const [showPresetsManager, setShowPresetsManager] = useState(false)
+  const [saveAsPreset, setSaveAsPreset] = useState(false)
+  const amountInputRef = useRef<HTMLInputElement | null>(null)
   const [myRole, setMyRole] = useState<'admin' | 'member' | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
@@ -157,12 +165,13 @@ export default function Transactions() {
         return { rows, cursor }
       }
 
-      const [range, summaryData, accs, householdData, recs] = await Promise.all([
+      const [range, summaryData, accs, householdData, recs, presetsRes] = await Promise.all([
         fetchRange(),
         txApi.summaryRange(filterParams),
         shouldFetchAccounts ? accountsApi.list() : Promise.resolve(null),
         isInitialMount ? householdApi.current().catch(() => null) : Promise.resolve(undefined),
         isInitialMount ? recurringApi.list('all').catch(() => []) : Promise.resolve(undefined),
+        isInitialMount ? quickPresetsApi.list().catch(() => []) : Promise.resolve(undefined),
       ])
       if (requestId !== loadRequestRef.current) return
       setTransactions(range.rows)
@@ -174,6 +183,9 @@ export default function Transactions() {
       }
       if (recs !== undefined) {
         setRecurringItems(recs)
+      }
+      if (presetsRes !== undefined) {
+        setQuickPresets(presetsRes)
       }
       if (isInitialMount) hasLoadedContextRef.current = true
     } catch (err) {
@@ -260,6 +272,8 @@ export default function Transactions() {
     setIsCategoryManuallyChanged(false)
     setRecommendationHint(null)
     setSelectedRecurringId('')
+    setActivePresetId(null)
+    setSaveAsPreset(false)
     setErrorMsg('')
     setShowModal(true)
   }
@@ -330,7 +344,17 @@ export default function Transactions() {
           is_shared: form.is_shared,
           defer_to_next_statement: form.defer_to_next_statement,
         })
+        if (saveAsPreset) {
+          const createdPreset = await quickPresetsApi
+            .create(buildQuickPresetPayloadFromForm(form))
+            .catch(() => null)
+          if (createdPreset) {
+            setQuickPresets(prev => [...prev, createdPreset])
+          }
+        }
       }
+      setSaveAsPreset(false)
+      setActivePresetId(null)
       setShowModal(false)
       loadData({ refreshAccounts: true, keepRange: true })
     } catch (err: any) {
@@ -750,6 +774,35 @@ export default function Transactions() {
               </div>
             )}
             <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              {/* 常用記帳選項快捷套用（僅新增模式顯示，ADR-0049） */}
+              {!editingTx && (
+                <QuickPresetChips
+                  presets={quickPresets}
+                  activePresetId={activePresetId}
+                  onSelect={(preset) => {
+                    const applied = applyQuickEntryPreset({ preset, availableAccounts: accounts })
+                    setSelectedRecurringId('')
+                    setActivePresetId(preset.id)
+                    setErrorMsg('')
+                    setIsCategoryManuallyChanged(true)
+                    setRecommendationHint(null)
+                    setForm(p => ({
+                      ...p,
+                      type: applied.type,
+                      category: applied.category,
+                      is_shared: applied.is_shared,
+                      note: applied.note,
+                      amount: applied.amount,
+                      account_id: applied.account_id,
+                    }))
+                    if (applied.shouldFocusAmount) {
+                      setTimeout(() => amountInputRef.current?.focus(), 0)
+                    }
+                  }}
+                  onManage={() => setShowPresetsManager(true)}
+                />
+              )}
+
               {/* 公帳 / 個人私帳 切換 */}
               <div className="input-group">
                 <label className="input-label" style={{ fontWeight: 600, marginBottom: 6 }}>帳本歸屬</label>
@@ -831,6 +884,7 @@ export default function Transactions() {
               <div className="input-group">
                 <label className="input-label">金額 (NT$)</label>
                 <input
+                  ref={amountInputRef}
                   className="input"
                   type="number"
                   step="1"
@@ -987,11 +1041,33 @@ export default function Transactions() {
               />
             </div>
 
+            {!editingTx && (
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  fontSize: '0.85rem',
+                  color: 'var(--text-secondary)',
+                  cursor: 'pointer',
+                  userSelect: 'none',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={saveAsPreset}
+                  onChange={e => setSaveAsPreset(e.target.checked)}
+                  style={{ width: 16, height: 16, cursor: 'pointer' }}
+                />
+                <span>同時存為常用記帳選項</span>
+              </label>
+            )}
+
             <button
               type="submit"
               className="btn btn-primary btn-full btn-lg"
               disabled={submitting}
-              style={{ marginTop: 8 }}
+              style={{ marginTop: 4 }}
             >
               {submitting ? '儲存中...' : (editingTx ? '儲存修改' : '確認新增')}
             </button>
@@ -999,6 +1075,16 @@ export default function Transactions() {
         </Modal>
       )
     })()}
+
+      {/* 管理常用記帳選項彈窗 */}
+      {showPresetsManager && (
+        <QuickPresetsManagerModal
+          presets={quickPresets}
+          accounts={accounts}
+          onClose={() => setShowPresetsManager(false)}
+          onChanged={setQuickPresets}
+        />
+      )}
     </div>
   )
 }

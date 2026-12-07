@@ -460,6 +460,40 @@ export const forecastApi = {
   toggleSettle: (event_key: string, settled: boolean) => post<{ event_key: string; is_settled: boolean }>('/forecast/settle', { event_key, settled }),
 };
 
+// Quick Entry Presets (ADR-0049)
+export interface QuickEntryPreset {
+  id: string;
+  user_id: string;
+  name: string;
+  type: 'income' | 'expense';
+  category: string;
+  amount: number | null;
+  note: string;
+  is_shared: number;
+  account_id: string | null;
+  account_name?: string | null;
+  sort_order: number;
+  created_at: string;
+}
+
+export interface QuickEntryPresetPayload {
+  name: string;
+  type: 'income' | 'expense';
+  category: string;
+  amount?: number | null;
+  note?: string;
+  is_shared: number;
+  account_id?: string | null;
+}
+
+export const quickPresetsApi = {
+  list: () => get<QuickEntryPreset[]>('/quick-presets'),
+  create: (body: QuickEntryPresetPayload) => post<QuickEntryPreset>('/quick-presets', body),
+  update: (id: string, body: Partial<QuickEntryPresetPayload>) => put<QuickEntryPreset>(`/quick-presets/${id}`, body),
+  delete: (id: string) => del<void>(`/quick-presets/${id}`),
+  reorder: (ids: string[]) => put<void>('/quick-presets/reorder', { ids }),
+};
+
 async function downloadAuthorizedFile(path: string, fallbackFilename: string): Promise<void> {
   const send = async (token: string | null) =>
     fetch(`${BASE}${path}`, {
