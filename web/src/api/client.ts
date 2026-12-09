@@ -685,6 +685,7 @@ export interface RecurringItem {
   user_name?: string;
   name: string;
   type: 'income' | 'expense';
+  category?: string;
   amount: number;
   cycle: 'weekly' | 'monthly' | 'bimonthly' | 'quarterly' | 'semiannual' | 'annual';
   day_of_cycle: number;

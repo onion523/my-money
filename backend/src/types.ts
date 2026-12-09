@@ -64,6 +64,7 @@ export interface RecurringItem {
   account_id?: string;
   name: string;
   type: 'income' | 'expense';
+  category: string;
   amount: number;
   cycle: 'weekly' | 'monthly' | 'bimonthly' | 'quarterly' | 'semiannual' | 'annual';
   day_of_cycle: number;

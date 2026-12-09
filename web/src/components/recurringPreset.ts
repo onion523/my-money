@@ -1,5 +1,5 @@
 import type { RecurringItem } from '../api/client';
-import { formatCurrency, recommendCategory } from './utils';
+import { CATEGORIES, formatCurrency, recommendCategory } from './utils';
 
 export function filterRecurringByType(
   items: RecurringItem[],
@@ -39,13 +39,19 @@ export function applyRecurringPreset({
   let recommendationHint: string | null = null;
 
   if (!isCategoryManuallyChanged) {
-    const rec = recommendCategory(item.name, type, historyMemo);
-    if (rec) {
-      category = rec.category;
-      recommendationHint =
-        rec.source === 'history'
-          ? `依歷史習慣推薦【${rec.category}】`
-          : `智慧推薦為【${rec.category}】`;
+    const validCategories = CATEGORIES[type] || [];
+    if (item.category && validCategories.includes(item.category)) {
+      category = item.category;
+      recommendationHint = null;
+    } else {
+      const rec = recommendCategory(item.name, type, historyMemo);
+      if (rec) {
+        category = rec.category;
+        recommendationHint =
+          rec.source === 'history'
+            ? `依歷史習慣推薦【${rec.category}】`
+            : `智慧推薦為【${rec.category}】`;
+      }
     }
   }
 

@@ -117,12 +117,13 @@ describe('Weekly Recurring Items (#232, #233)', () => {
     const settledEv = afterEvents.find(e => e.event_key === firstCardEv!.event_key);
     expect(settledEv?.is_settled).toBe(true);
 
-    // 7. CSV Export includes '每週' and '每週三' / '每週一'
+    // 7. CSV Export includes '每週' and '每週三' / '每週一' and category column
     const csvRes = await h.request('/export/recurring', { user: USER1 });
     expect(csvRes.status).toBe(200);
     const csvText = String(csvRes.json);
-    expect(csvText).toContain('"每週教練課",支出,500,每週,每週三');
-    expect(csvText).toContain('"每週買菜刷卡",支出,300,每週,每週一');
+    expect(csvText).toContain('名稱,類型,分類,金額,週期,扣款/入帳日,帳戶');
+    expect(csvText).toContain('"每週教練課",支出,"其他",500,每週,每週三');
+    expect(csvText).toContain('"每週買菜刷卡",支出,"其他",300,每週,每週一');
 
     // 8. Clean up
     await h.request(`/recurring/${bankWeekly.id}`, { method: 'DELETE', user: USER1 });
@@ -305,5 +306,95 @@ describe('Weekly Recurring Items (#232, #233)', () => {
     expect(manualUnsettle.status).toBe(200);
     expect(manualUnsettle.json.data.is_settled).toBe(false);
     await h.request(`/recurring/${annualItem.id}`, { method: 'DELETE', user: USER1 });
+  });
+
+  it('supports standard category setting on create/update, validates type-category match, defaults legacy items to 其他, and exports category in CSV', async () => {
+    // 1. Reject empty category or mismatched category
+    const badEmpty = await h.request('/recurring', {
+      method: 'POST',
+      user: USER1,
+      body: {
+        name: '無分類測試',
+        type: 'expense',
+        category: '',
+        amount: 100,
+        cycle: 'monthly',
+        day_of_cycle: 1,
+      },
+    });
+    expect(badEmpty.status).toBe(400);
+
+    const badMismatch = await h.request('/recurring', {
+      method: 'POST',
+      user: USER1,
+      body: {
+        name: '跨類型分類測試',
+        type: 'expense',
+        category: '薪資',
+        amount: 100,
+        cycle: 'monthly',
+        day_of_cycle: 1,
+      },
+    });
+    expect(badMismatch.status).toBe(400);
+
+    // 2. Create with valid standard expense category
+    const createRes = await h.request('/recurring', {
+      method: 'POST',
+      user: USER1,
+      body: {
+        name: 'Spotify 家庭方案',
+        type: 'expense',
+        category: '數位訂閱',
+        amount: 268,
+        cycle: 'monthly',
+        day_of_cycle: 10,
+        is_shared: 0,
+      },
+    });
+    expect(createRes.status).toBe(201);
+    expect(createRes.json.data.category).toBe('數位訂閱');
+    const createdId = createRes.json.data.id;
+
+    // 3. Update category and verify in list & amortize
+    const updateRes = await h.request(`/recurring/${createdId}`, {
+      method: 'PUT',
+      user: USER1,
+      body: {
+        name: 'Spotify 家庭方案',
+        type: 'expense',
+        category: '娛樂',
+        amount: 268,
+        cycle: 'monthly',
+        day_of_cycle: 10,
+        is_shared: 0,
+      },
+    });
+    expect(updateRes.status).toBe(200);
+    expect(updateRes.json.data.category).toBe('娛樂');
+
+    // 4. Reject invalid category on PUT
+    const badPut = await h.request(`/recurring/${createdId}`, {
+      method: 'PUT',
+      user: USER1,
+      body: {
+        name: 'Spotify 家庭方案',
+        type: 'expense',
+        category: '不存在的分類',
+        amount: 268,
+        cycle: 'monthly',
+        day_of_cycle: 10,
+        is_shared: 0,
+      },
+    });
+    expect(badPut.status).toBe(400);
+
+    // 5. Verify CSV export includes updated category
+    const csvRes = await h.request('/export/recurring', { user: USER1 });
+    expect(csvRes.status).toBe(200);
+    expect(String(csvRes.json)).toContain('"Spotify 家庭方案",支出,"娛樂",268,每月,每月 10 號');
+
+    // Clean up
+    await h.request(`/recurring/${createdId}`, { method: 'DELETE', user: USER1 });
   });
 });

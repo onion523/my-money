@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS recurring_items (
   account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
   name TEXT NOT NULL,
   type TEXT NOT NULL CHECK(type IN ('income', 'expense')),
+  category TEXT NOT NULL DEFAULT '其他',
   amount REAL NOT NULL,
   cycle TEXT NOT NULL CHECK(cycle IN ('weekly', 'monthly', 'bimonthly', 'quarterly', 'semiannual', 'annual')),
   day_of_cycle INTEGER NOT NULL DEFAULT 1,

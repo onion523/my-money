@@ -2,7 +2,8 @@ import { RecurringSkeleton } from '../components/Skeleton'
 import { useState, useEffect } from 'react'
 import { recurringApi, accountsApi, exportApi, householdApi, RecurringItem, Account, AmortizeResult } from '../api/client'
 import { useStore } from '../store/useStore'
-import { formatCurrency, CYCLE_LABELS } from '../components/utils'
+import { formatCurrency, CYCLE_LABELS, CATEGORIES, recommendCategory } from '../components/utils'
+import { CategoryIcon } from '../components/icons'
 import Modal from '../components/Modal'
 import ScopeTabBar from '../components/ScopeTabBar'
 import FormulaTooltip from '../components/FormulaTooltip'
@@ -25,6 +26,7 @@ import {
   CheckCircle2,
   Circle,
   PiggyBank,
+  Sparkles,
 } from 'lucide-react'
 
 const CYCLE_DIVISORS: Record<string, number> = {
@@ -86,6 +88,7 @@ export default function Recurring() {
   const [form, setForm] = useState({
     name: '',
     type: 'expense' as 'expense' | 'income',
+    category: '其他',
     amount: '',
     cycle: 'monthly' as 'weekly' | 'monthly' | 'bimonthly' | 'quarterly' | 'semiannual' | 'annual',
     day_of_cycle: '1',
@@ -93,6 +96,8 @@ export default function Recurring() {
     account_id: '',
     is_shared: 0,
   })
+  const [isCategoryManuallyChanged, setIsCategoryManuallyChanged] = useState(false)
+  const [recommendationHint, setRecommendationHint] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [settlingId, setSettlingId] = useState<string | null>(null)
   const [errorMsg, setErrorMsg] = useState('')
@@ -182,6 +187,7 @@ export default function Recurring() {
     setForm({
       name: '',
       type: 'expense',
+      category: '其他',
       amount: '',
       cycle: 'monthly',
       day_of_cycle: '1',
@@ -189,6 +195,8 @@ export default function Recurring() {
       account_id: '',
       is_shared: scope === 'household' ? 1 : 0,
     })
+    setIsCategoryManuallyChanged(false)
+    setRecommendationHint(null)
     setErrorMsg('')
     setConfirmingModalDelete(false)
     setShowModal(true)
@@ -197,9 +205,12 @@ export default function Recurring() {
   const handleOpenEdit = (item: RecurringItem) => {
     if (!canModifyRecurring(item)) return
     setEditingItem(item)
+    const validCategories = CATEGORIES[item.type] || CATEGORIES.expense
+    const resolvedCategory = item.category && validCategories.includes(item.category) ? item.category : '其他'
     const baseForm = {
       name: item.name,
       type: item.type,
+      category: resolvedCategory,
       amount: item.amount.toString(),
       cycle: item.cycle,
       day_of_cycle: item.day_of_cycle.toString(),
@@ -209,9 +220,39 @@ export default function Recurring() {
     }
     const { nextForm, clearedJointAccount } = applySharedFlagChange(baseForm, baseForm.is_shared, accounts)
     setForm(nextForm)
+    setIsCategoryManuallyChanged(true)
+    setRecommendationHint(null)
     setErrorMsg(clearedJointAccount ? JOINT_ACCOUNT_PERSONAL_GUARD_MSG : '')
     setConfirmingModalDelete(false)
     setShowModal(true)
+  }
+
+  const handleTypeChange = (nextType: 'expense' | 'income') => {
+    if (nextType === form.type) return
+    setIsCategoryManuallyChanged(false)
+    const rec = form.name.trim() ? recommendCategory(form.name, nextType) : null
+    const nextCategory = rec ? rec.category : (nextType === 'income' ? '薪資' : '其他')
+    setRecommendationHint(rec ? `智慧推薦為【${rec.category}】` : null)
+    setForm(p => ({ ...p, type: nextType, category: nextCategory }))
+  }
+
+  const handleNameChange = (nextName: string) => {
+    if (!isCategoryManuallyChanged) {
+      const rec = recommendCategory(nextName, form.type)
+      if (rec) {
+        setRecommendationHint(`智慧推薦為【${rec.category}】`)
+        setForm(p => ({ ...p, name: nextName, category: rec.category }))
+        return
+      }
+      setRecommendationHint(null)
+    }
+    setForm(p => ({ ...p, name: nextName }))
+  }
+
+  const handleCategoryChange = (nextCategory: string) => {
+    setIsCategoryManuallyChanged(true)
+    setRecommendationHint(null)
+    setForm(p => ({ ...p, category: nextCategory }))
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -219,6 +260,10 @@ export default function Recurring() {
     setErrorMsg('')
     if (!form.name.trim()) {
       setErrorMsg('請填寫項目名稱')
+      return
+    }
+    if (!form.category) {
+      setErrorMsg('請選擇分類')
       return
     }
     const amt = parseFloat(form.amount)
@@ -235,6 +280,7 @@ export default function Recurring() {
         await recurringApi.update(editingItem.id, {
           name: form.name.trim(),
           type: form.type,
+          category: form.category,
           amount: amt,
           cycle: form.cycle,
           day_of_cycle: day,
@@ -246,6 +292,7 @@ export default function Recurring() {
         await recurringApi.create({
           name: form.name.trim(),
           type: form.type,
+          category: form.category,
           amount: amt,
           cycle: form.cycle,
           day_of_cycle: day,
@@ -533,6 +580,10 @@ export default function Recurring() {
                           {item.user_name}
                         </span>
                       )}
+                      <span className="badge" style={{ background: 'var(--bg-surface-2)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', fontSize: '0.7rem', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        <CategoryIcon category={item.category || '其他'} size={12} />
+                        <span>{item.category || '其他'}</span>
+                      </span>
                       <span className="badge badge-expense">
                         {CYCLE_LABELS[item.cycle] || item.cycle}
                       </span>
@@ -681,6 +732,10 @@ export default function Recurring() {
                           {item.user_name}
                         </span>
                       )}
+                      <span className="badge" style={{ background: 'var(--bg-surface-2)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', fontSize: '0.7rem', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        <CategoryIcon category={item.category || '其他'} size={12} />
+                        <span>{item.category || '其他'}</span>
+                      </span>
                       <span className="badge badge-income">{CYCLE_LABELS[item.cycle] || item.cycle}</span>
                       <span className="badge badge-info" style={{ fontSize: '0.7rem' }}>{formatScheduleLabel(item, '入帳')}</span>
                       {isSettled && (
@@ -769,7 +824,7 @@ export default function Recurring() {
               <button
                 type="button"
                 className={`btn btn-full ${form.type === 'expense' ? 'btn-danger' : 'btn-secondary'}`}
-                onClick={() => setForm(p => ({ ...p, type: 'expense' }))}
+                onClick={() => handleTypeChange('expense')}
               >
                 週期支出
               </button>
@@ -777,7 +832,7 @@ export default function Recurring() {
                 type="button"
                 className={`btn btn-full ${form.type === 'income' ? 'btn-primary' : 'btn-secondary'}`}
                 style={form.type === 'income' ? { background: 'var(--color-success)' } : {}}
-                onClick={() => setForm(p => ({ ...p, type: 'income' }))}
+                onClick={() => handleTypeChange('income')}
               >
                 週期收入
               </button>
@@ -794,8 +849,42 @@ export default function Recurring() {
                 required
                 autoFocus
                 value={form.name}
-                onChange={e => setForm(p => ({ ...p, name: e.target.value }))}
+                onChange={e => handleNameChange(e.target.value)}
               />
+            </div>
+
+            {/* 分類 */}
+            <div className="input-group">
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                <label className="input-label" htmlFor="rec-category" style={{ marginBottom: 0 }}>分類</label>
+                {recommendationHint && (
+                  <span
+                    className="badge"
+                    style={{
+                      background: 'rgba(139, 92, 246, 0.12)',
+                      color: 'var(--color-primary)',
+                      fontSize: '0.72rem',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                    }}
+                  >
+                    <Sparkles size={11} />
+                    <span>{recommendationHint}</span>
+                  </span>
+                )}
+              </div>
+              <select
+                id="rec-category"
+                className="input"
+                required
+                value={form.category}
+                onChange={e => handleCategoryChange(e.target.value)}
+              >
+                {(CATEGORIES[form.type] || CATEGORIES.expense).map(cat => (
+                  <option key={cat} value={cat}>{cat}</option>
+                ))}
+              </select>
             </div>
 
             {/* 金額 */}

@@ -19,6 +19,59 @@ export const CYCLE_MONTHS: Record<string, number> = {
   annual: 12,
 };
 
+export const STANDARD_RECURRING_CATEGORIES: Record<'expense' | 'income', readonly string[]> = {
+  expense: [
+    '餐飲',
+    '交通',
+    '汽機車輛',
+    '居家水電',
+    '數位訂閱',
+    '購物',
+    '生活',
+    '娛樂',
+    '美妝保養',
+    '醫療',
+    '教育',
+    '寵物毛孩',
+    '旅行度假',
+    '社交人情',
+    '保險稅費',
+    '其他',
+  ],
+  income: [
+    '薪資',
+    '獎金',
+    '投資',
+    '兼職',
+    '政府補貼',
+    '禮金餽贈',
+    '二手出清',
+    '其他',
+  ],
+};
+
+function resolveRecurringCategory(
+  type: 'expense' | 'income',
+  rawCategory: unknown,
+  fallbackCategory = '其他'
+): { ok: true; category: string } | { ok: false; error: string } {
+  const validList = STANDARD_RECURRING_CATEGORIES[type];
+  if (!validList) {
+    return { ok: false, error: '無效的收支類型' };
+  }
+  if (rawCategory === undefined) {
+    return { ok: true, category: validList.includes(fallbackCategory) ? fallbackCategory : '其他' };
+  }
+  const trimmed = typeof rawCategory === 'string' ? rawCategory.trim() : '';
+  if (!trimmed) {
+    return { ok: false, error: '請選擇分類' };
+  }
+  if (!validList.includes(trimmed)) {
+    return { ok: false, error: '分類不屬於對應收支類型之標準分類' };
+  }
+  return { ok: true, category: trimmed };
+}
+
 let recurringMigrated = false;
 let recurringMigratePromise: Promise<void> | null = null;
 export async function ensureRecurringSchema(db: any) {
@@ -38,6 +91,9 @@ export async function ensureRecurringSchema(db: any) {
         `).run();
       } catch (_) {}
       try {
+        await db.prepare("ALTER TABLE recurring_items ADD COLUMN category TEXT NOT NULL DEFAULT '其他'").run();
+      } catch (_) {}
+      try {
         const tableInfo = await db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='recurring_items'").first();
         if (tableInfo && tableInfo.sql && !tableInfo.sql.includes("'weekly'")) {
           await db.prepare("PRAGMA foreign_keys = OFF").run();
@@ -47,6 +103,7 @@ export async function ensureRecurringSchema(db: any) {
             account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
             name TEXT NOT NULL,
             type TEXT NOT NULL CHECK(type IN ('income', 'expense')),
+            category TEXT NOT NULL DEFAULT '其他',
             amount REAL NOT NULL,
             cycle TEXT NOT NULL CHECK(cycle IN ('weekly', 'monthly', 'bimonthly', 'quarterly', 'semiannual', 'annual')),
             day_of_cycle INTEGER NOT NULL DEFAULT 1,
@@ -54,8 +111,8 @@ export async function ensureRecurringSchema(db: any) {
             is_shared INTEGER NOT NULL DEFAULT 0,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP
           )`).run();
-          await db.prepare(`INSERT OR IGNORE INTO recurring_items_new (id, user_id, account_id, name, type, amount, cycle, day_of_cycle, month_of_cycle, is_shared, created_at)
-            SELECT id, user_id, account_id, name, type, amount, cycle, COALESCE(day_of_cycle, 1), COALESCE(month_of_cycle, 1), COALESCE(is_shared, 0), created_at FROM recurring_items`).run();
+          await db.prepare(`INSERT OR IGNORE INTO recurring_items_new (id, user_id, account_id, name, type, category, amount, cycle, day_of_cycle, month_of_cycle, is_shared, created_at)
+            SELECT id, user_id, account_id, name, type, COALESCE(category, '其他'), amount, cycle, COALESCE(day_of_cycle, 1), COALESCE(month_of_cycle, 1), COALESCE(is_shared, 0), created_at FROM recurring_items`).run();
           await db.prepare(`DROP TABLE recurring_items`).run();
           await db.prepare(`ALTER TABLE recurring_items_new RENAME TO recurring_items`).run();
           await db.prepare(`CREATE INDEX IF NOT EXISTS idx_recurring_user ON recurring_items(user_id)`).run();
@@ -494,8 +551,10 @@ recurring.get('/', async (c) => {
 recurring.post('/', async (c) => {
   const userId = c.get('userId');
   await ensureRecurringSchema(c.env.DB);
-  const { name, type, amount, cycle, day_of_cycle = 1, month_of_cycle = 1, account_id, is_shared = 0 } = await c.req.json();
+  const { name, type, category, amount, cycle, day_of_cycle = 1, month_of_cycle = 1, account_id, is_shared = 0 } = await c.req.json();
   if (!name || !type || !amount || !cycle) return c.json({ success: false, error: '請填寫所有必填欄位' }, 400);
+  const catRes = resolveRecurringCategory(type, category, '其他');
+  if (!catRes.ok) return c.json({ success: false, error: catRes.error }, 400);
   const id = generateId();
   const sharedFlag = Number(is_shared) ? 1 : 0;
   if (account_id && sharedFlag === 0) {
@@ -509,8 +568,8 @@ recurring.post('/', async (c) => {
   const normalizedDay = cycle === 'weekly' ? (rawDay >= 1 && rawDay <= 7 ? rawDay : 1) : Math.min(31, Math.max(1, rawDay));
   const normalizedMonth = cycle === 'weekly' || cycle === 'monthly' ? 1 : (Number(month_of_cycle) || 1);
   await c.env.DB.prepare(
-    'INSERT INTO recurring_items (id, user_id, account_id, name, type, amount, cycle, day_of_cycle, month_of_cycle, is_shared) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-  ).bind(id, userId, account_id ?? null, name, type, amount, cycle, normalizedDay, normalizedMonth, sharedFlag).run();
+    'INSERT INTO recurring_items (id, user_id, account_id, name, type, category, amount, cycle, day_of_cycle, month_of_cycle, is_shared) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).bind(id, userId, account_id ?? null, name, type, catRes.category, amount, cycle, normalizedDay, normalizedMonth, sharedFlag).run();
 
   const row = await c.env.DB.prepare(`
     SELECT r.*, a.name as account_name, a.is_joint as account_is_joint, u.name as user_name
@@ -544,7 +603,9 @@ recurring.put('/:id', async (c) => {
     return c.json({ success: false, error: '權限不足：他人建立之家庭公帳週期項目僅限該建立者或家庭管理員修改' }, 403);
   }
 
-  const { name, type, amount, cycle, day_of_cycle, month_of_cycle = 1, account_id, is_shared } = await c.req.json();
+  const { name, type, category, amount, cycle, day_of_cycle, month_of_cycle = 1, account_id, is_shared } = await c.req.json();
+  const catRes = resolveRecurringCategory(type, category, existing.category || '其他');
+  if (!catRes.ok) return c.json({ success: false, error: catRes.error }, 400);
   const sharedFlag = is_shared !== undefined ? (Number(is_shared) ? 1 : 0) : existing.is_shared;
   if (account_id && sharedFlag === 0) {
     const acc = await c.env.DB.prepare('SELECT id, is_joint FROM accounts WHERE id = ?')
@@ -557,8 +618,8 @@ recurring.put('/:id', async (c) => {
   const normalizedDay = cycle === 'weekly' ? (rawDay >= 1 && rawDay <= 7 ? rawDay : 1) : Math.min(31, Math.max(1, rawDay));
   const normalizedMonth = cycle === 'weekly' || cycle === 'monthly' ? 1 : (Number(month_of_cycle) || 1);
 
-  await c.env.DB.prepare('UPDATE recurring_items SET name=?, type=?, amount=?, cycle=?, day_of_cycle=?, month_of_cycle=?, account_id=?, is_shared=? WHERE id=?')
-    .bind(name, type, amount, cycle, normalizedDay, normalizedMonth, account_id ?? null, sharedFlag, id).run();
+  await c.env.DB.prepare('UPDATE recurring_items SET name=?, type=?, category=?, amount=?, cycle=?, day_of_cycle=?, month_of_cycle=?, account_id=?, is_shared=? WHERE id=?')
+    .bind(name, type, catRes.category, amount, cycle, normalizedDay, normalizedMonth, account_id ?? null, sharedFlag, id).run();
 
   const row = await c.env.DB.prepare(`
     SELECT r.*, a.name as account_name, a.is_joint as account_is_joint, u.name as user_name

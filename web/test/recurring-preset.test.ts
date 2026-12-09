@@ -56,7 +56,32 @@ describe('recurringPreset helpers', () => {
     expect(result).toBeNull();
   });
 
-  it('applies amount and note from recurring item and recommends category when not manually changed', () => {
+  it('applies recurring item configured category directly when valid and not manually changed', () => {
+    const item = makeRecurring({
+      name: '每月水電費',
+      category: '居家水電',
+      amount: 1200,
+      is_shared: 1,
+      account_id: 'acc-card',
+    });
+
+    const result = applyRecurringPreset({
+      item,
+      type: 'expense',
+      currentCategory: '餐飲',
+      isCategoryManuallyChanged: false,
+      historyMemo: new Map([['每月水電費', '其他']]),
+    });
+
+    expect(result).toEqual({
+      amount: '1200',
+      note: '每月水電費',
+      category: '居家水電',
+      recommendationHint: null,
+    });
+  });
+
+  it('applies amount and note from recurring item and falls back to recommending category when item has no category', () => {
     const item = makeRecurring({ name: 'Netflix 訂閱', amount: 390, is_shared: 0, account_id: 'acc-card' });
 
     const result = applyRecurringPreset({
@@ -75,8 +100,8 @@ describe('recurringPreset helpers', () => {
     });
   });
 
-  it('preserves manually changed category when applying recurring preset', () => {
-    const item = makeRecurring({ name: 'Netflix 訂閱', amount: 390 });
+  it('preserves manually changed category when applying recurring preset even if item has configured category', () => {
+    const item = makeRecurring({ name: 'Netflix 訂閱', category: '數位訂閱', amount: 390 });
 
     const result = applyRecurringPreset({
       item,

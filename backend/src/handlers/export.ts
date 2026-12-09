@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { Env } from '../types';
 import { authMiddleware } from '../middleware/jwt';
 import { formatTaipeiTime } from '../utils/date';
+import { ensureRecurringSchema } from './recurring';
 
 type Vars = { userId: string; userEmail: string; userName: string };
 const exportRouter = new Hono<{ Bindings: Env; Variables: Vars }>();
@@ -60,18 +61,19 @@ function formatSchedule(cycle: string, day: number, month = 1): string {
 // GET /export/recurring
 exportRouter.get('/recurring', async (c) => {
   const userId = c.get('userId');
-  const sql = 'SELECT r.name, r.type, r.amount, r.cycle, r.day_of_cycle, r.month_of_cycle, a.name as account FROM recurring_items r LEFT JOIN accounts a ON r.account_id = a.id WHERE r.user_id = ? ORDER BY r.day_of_cycle ASC';
+  await ensureRecurringSchema(c.env.DB);
+  const sql = "SELECT r.name, r.type, COALESCE(r.category, '其他') as category, r.amount, r.cycle, r.day_of_cycle, r.month_of_cycle, a.name as account FROM recurring_items r LEFT JOIN accounts a ON r.account_id = a.id WHERE r.user_id = ? ORDER BY r.day_of_cycle ASC";
   const rows = await c.env.DB.prepare(sql).bind(userId).all();
-  const items = rows.results as Array<{ name: string; type: string; amount: number; cycle: string; day_of_cycle: number; month_of_cycle?: number; account: string }>;
+  const items = rows.results as Array<{ name: string; type: string; category: string; amount: number; cycle: string; day_of_cycle: number; month_of_cycle?: number; account: string }>;
   
   const cycleMap: Record<string, string> = {
     weekly: '每週', monthly: '每月', bimonthly: '每雙月', quarterly: '每季', semiannual: '每半年', annual: '每年'
   };
 
   const BOM = '\uFEFF';
-  const header = '名稱,類型,金額,週期,扣款/入帳日,帳戶\n';
+  const header = '名稱,類型,分類,金額,週期,扣款/入帳日,帳戶\n';
   const body = items.map(r =>
-    `"${r.name.replace(/"/g, '""')}",${r.type === 'income' ? '收入' : '支出'},${r.amount},${cycleMap[r.cycle] || r.cycle},${formatSchedule(r.cycle, r.day_of_cycle, r.month_of_cycle || 1)},${r.account || ''}`
+    `"${r.name.replace(/"/g, '""')}",${r.type === 'income' ? '收入' : '支出'},"${(r.category || '其他').replace(/"/g, '""')}",${r.amount},${cycleMap[r.cycle] || r.cycle},${formatSchedule(r.cycle, r.day_of_cycle, r.month_of_cycle || 1)},${r.account || ''}`
   ).join('\n');
   const csv = BOM + header + body;
   
