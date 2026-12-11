@@ -324,8 +324,8 @@ export default function Dashboard() {
               <span>真實可支配現金</span>
               <FormulaTooltip
                 label="檢視真實可支配現金計算公式"
-                formula="（淨可用餘額 － 預留金帳戶專款）－ 本月週期支出待預留（每月平均 － 本月已繳 ＋ 預留不足往後平攤追補）－ 每月儲蓄目標預留 － 當月剩餘未用預算預留"
-                calculation={`${formatCurrency(balance?.available ?? 0)}${(balance?.reserveBankTotal ?? 0) > 0 ? ` - 預留金專款 ${formatCurrency(balance?.reserveBankTotal ?? 0)}` : ''} - 週期待預留 ${formatCurrency(balance?.remainingMonthlyFixed ?? balance?.monthlyFixed ?? 0)}${(balance?.settledMonthlyFixed ?? 0) > 0 ? ` (已扣已繳 ${formatCurrency(balance?.settledMonthlyFixed ?? 0)})` : ''}${(balance?.catchupMonthlyAdd ?? 0) > 0 ? ` (含不足平攤 +${formatCurrency(balance?.catchupMonthlyAdd ?? 0)})` : ''} - 儲蓄 ${formatCurrency(balance?.monthlyGoals ?? 0)}${(balance?.remainingBudget ?? 0) > 0 ? ` - 剩餘預算 ${formatCurrency(balance?.remainingBudget ?? 0)}` : ''} = ${formatCurrency(balance?.disposable ?? 0)}`}
+                formula="（淨可用餘額 － 預留金帳戶專款）－ 本月預留 － 不足平攤 － 每月儲蓄目標預留 － 當月剩餘未用預算預留"
+                calculation={`${formatCurrency(balance?.available ?? 0)}${(balance?.reserveBankTotal ?? 0) > 0 ? ` - 預留金專款 ${formatCurrency(balance?.reserveBankTotal ?? 0)}` : ''} - 本月預留 ${formatCurrency(balance?.baseRemainingMonthlyFixed ?? Math.max(0, (balance?.monthlyFixed ?? 0) - (balance?.settledMonthlyFixed ?? 0)))}${(balance?.settledMonthlyFixed ?? 0) > 0 ? ` (已扣已繳 ${formatCurrency(balance?.settledMonthlyFixed ?? 0)})` : ''} - 不足平攤 ${formatCurrency(balance?.catchupMonthlyAdd ?? 0)} - 儲蓄 ${formatCurrency(balance?.monthlyGoals ?? 0)}${(balance?.remainingBudget ?? 0) > 0 ? ` - 剩餘預算 ${formatCurrency(balance?.remainingBudget ?? 0)}` : ''} = ${formatCurrency(balance?.disposable ?? 0)}`}
               />
             </span>
             <div style={{ background: 'var(--color-success)', color: 'white', padding: 6, borderRadius: '50%' }}>
@@ -337,8 +337,8 @@ export default function Dashboard() {
           </div>
           <div className="stat-sub">
             {(balance?.reserveBankTotal ?? 0) > 0 ? `預留金專款 ${formatCurrency(balance?.reserveBankTotal ?? 0)} · ` : ''}
-            週期待預留 {formatCurrency(balance?.remainingMonthlyFixed ?? balance?.monthlyFixed ?? 0)}
-            {(balance?.catchupMonthlyAdd ?? 0) > 0 ? `（含追補 +${formatCurrency(balance?.catchupMonthlyAdd ?? 0)}）` : (balance?.settledMonthlyFixed ?? 0) > 0 ? `（已扣已繳 ${formatCurrency(balance?.settledMonthlyFixed ?? 0)}）` : ''}
+            本月預留 {formatCurrency(balance?.baseRemainingMonthlyFixed ?? Math.max(0, (balance?.monthlyFixed ?? 0) - (balance?.settledMonthlyFixed ?? 0)))}
+            {' '}· 不足平攤 {formatCurrency(balance?.catchupMonthlyAdd ?? 0)}
             {' '}· 儲蓄 {formatCurrency(balance?.monthlyGoals ?? 0)}
             {(balance?.remainingBudget ?? 0) > 0 ? ` · 剩餘預算 ${formatCurrency(balance?.remainingBudget ?? 0)}` : ''}
           </div>
@@ -834,11 +834,8 @@ export default function Dashboard() {
             </h3>
             <ul style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', paddingLeft: 18, lineHeight: 1.8 }}>
               <li>
-                本月週期支出尚需預留 <strong>{formatCurrency(balance?.remainingMonthlyFixed ?? balance?.monthlyFixed ?? 0)}</strong>
-                （原每月平均 {formatCurrency(balance?.monthlyFixed ?? 0)}，已扣除本月已繳 <strong>{formatCurrency(balance?.settledMonthlyFixed ?? 0)}</strong>
-                {(balance?.catchupMonthlyAdd ?? 0) > 0 && (
-                  <>，並含預留金不足往後平攤追補 <strong>+{formatCurrency(balance?.catchupMonthlyAdd ?? 0)}</strong></>
-                )}）。
+                週期支出：本月預留 <strong>{formatCurrency(balance?.baseRemainingMonthlyFixed ?? Math.max(0, (balance?.monthlyFixed ?? 0) - (balance?.settledMonthlyFixed ?? 0)))}</strong>
+                （原每月平均 {formatCurrency(balance?.monthlyFixed ?? 0)}，已扣本月已繳 <strong>{formatCurrency(balance?.settledMonthlyFixed ?? 0)}</strong>），不足平攤 <strong>{formatCurrency(balance?.catchupMonthlyAdd ?? 0)}</strong>。
               </li>
               {(balance?.accumulatedSinkingFund ?? 0) > 0 && (
                 <li>

@@ -135,6 +135,7 @@ export interface EnrichedRecurringItem extends RecurringItem {
   settled_source: 'transaction' | 'manual' | null;
   settled_amount_this_cycle: number;
   settled_monthly_share: number;
+  base_remaining_monthly_share: number;
   remaining_monthly_share: number;
   accumulated_months: number;
   accumulated_sinking_fund: number;
@@ -435,6 +436,7 @@ export async function computeRecurringAmortization(
       settled_source: settledSource,
       settled_amount_this_cycle: Math.round(settledAmountThisCycle * 100) / 100,
       settled_monthly_share: Math.round(settledMonthlyShare * 100) / 100,
+      base_remaining_monthly_share: Math.round(remainingMonthlyShare * 100) / 100,
       remaining_monthly_share: Math.round(remainingMonthlyShare * 100) / 100,
       accumulated_months: accumulatedMonths,
       accumulated_sinking_fund: Math.round(accumulatedSinkingFund * 100) / 100,

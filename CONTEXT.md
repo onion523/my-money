@@ -77,7 +77,7 @@ _Avoid_: 負債帳戶 (debt account)、卡片 (card)
 _Avoid_: 淨值 (net worth)、可用額度 (credit limit)、總餘額 (total balance)
 
 **Disposable Cash (真實可支配現金)**:
-淨可用餘額（`available`）先隔離扣除「已存放在預留金帳戶內之專款餘額（`reserveBalance`，因屬於專款專用給未來跨期帳單之準備金，不可當作當月日常自由零用錢花掉）」，再進一步扣除「當月尚待從主帳戶預留／提撥之週期支出（`remainingMonthlyFixed`：包含當月未繳短週期支出，以及長週期項目**含預留不足往後平攤追補額**後之本月應提撥金額，扣除當月已繳）」、進行中儲蓄目標每月預留款（`monthlyGoals`），以及當月剩餘未用預算預留額（`remainingBudgetReserve = max(0, 當月有效總預算 - 當月日常消費已花費)`）後的安全自由花費餘額。
+淨可用餘額（`available`）先隔離扣除「已存放在預留金帳戶內之專款餘額（`reserveBalance`，因屬於專款專用給未來跨期帳單之準備金，不可當作當月日常自由零用錢花掉）」，再進一步扣除「本月預留（`baseRemainingMonthlyFixed`，週期支出每月平均扣除當月已繳之本月基礎預留）」與「不足平攤（`catchupMonthlyAdd`，長週期項目因前期預留不足往後平攤至下次繳款前剩餘月數之本月追補額）」（兩者合計為 `remainingMonthlyFixed`）、進行中儲蓄目標每月預留款（`monthlyGoals`），以及當月剩餘未用預算預留額（`remainingBudgetReserve = max(0, 當月有效總預算 - 當月日常消費已花費)`）後的安全自由花費餘額。於總覽頁卡片副標與公式提示中，一律獨立拆分顯示「本月預留 `$X`」與「不足平攤 `$Y`」（即使為 `$0` 亦固定並列呈現），不再合併加總為單一混淆數字。
 _Avoid_: 零用錢 (pocket money)、空閒餘額 (free cash)、閒置資金 (idle cash)、將已鎖入預留金子帳戶的跨期準備金混入可隨意花掉的可支配現金 (mixing locked reserve sub-account funds into free disposable cash)、將當月已繳納之週期帳單與每月平均預留重複雙扣 (double-deducting already-settled recurring items on top of reduced account balance)、將完整每月總預算與當月已發生消費重複雙扣 (double-deducting full monthly budget on top of already spent transactions)
 
 **Explicit Account Selection (顯式帳戶選取原則)**:
@@ -506,7 +506,12 @@ _Avoid_: 模除猜測 (modulo guessing)、固定雙數月 (hardcoded even months
        系統按各筆長週期項目之應有準備金比例（$w_i = E_i / E_{\text{prior}}$）分配現有預留金與前期缺口 $S_i = S_{\text{total}} \times w_i$，並將該筆缺口 $S_i$ **往後平攤至該筆項目下次繳款之前的剩餘月份 $r_i$（含本月）**：
        $$\text{catchupMonthlyAdd}_i = \frac{S_i}{r_i}, \quad \text{effectiveMonthlyShare}_i = m_i + \frac{S_i}{r_i} = \frac{A_i - R_i}{r_i}$$
        （其中 $R_i = E_i - S_i$ 為該項目分配到之現有預留金，確保在下次繳款前的 $r_i$ 個月內每月按 $\text{effectiveMonthlyShare}_i$ 提撥，到期時 100% 湊滿應繳全額 $A_i$！）
-     - 當月尚需預留之週期支出總額（`remainingMonthlyFixed` / `remaining_monthly_expense`）即採用含不足額往後平攤後之有效應預留額（扣除當月已繳），於「週期收支 (`Recurring.tsx`)」與「總覽頁 (`Dashboard.tsx`)」清晰揭示原本每月平攤、前期預留不足追補平攤額，以及調整後本月應預留金額。
+     - **「本月預留」與「不足平攤」雙軌獨立顯示規範（Split Reserve & Catch-up Display）**：
+       - 計算邏輯維持同時扣除 `base_remaining_monthly_expense`（本月預留）與 `catchup_monthly_add`（不足平攤），兩者合計為 `remaining_monthly_expense` / `remainingMonthlyFixed`。
+       - **全站所有顯示收支預留之處統一拆分為「本月預留」與「不足平攤」兩個獨立數字，不再加總混顯示**：
+         1. **週期收支頁 (`Recurring.tsx`) 頂部統計卡**：維持 4 張統計卡版面，第一張卡（「週期支出預留」）內並列顯示兩個大數字「本月預留 `$X`」與「不足平攤 `$Y`」（`$0` 時亦固定顯示，下方副標保留每月平均與已繳，公式提示同步拆列兩項）。
+         2. **總覽頁 (`Dashboard.tsx`)「真實可支配現金」卡片副標／公式與「家庭財務錦囊」**：一律固定拆開顯示「本月預留 `$X`」與「不足平攤 `$Y`」（`$0` 時亦固定顯示）。
+         3. **週期收支頁 (`Recurring.tsx`) 單筆支出卡片**：固定顯示該筆純「本月預留：`$X`」（扣除本月已繳後之當月基礎預留，不混入追補額）；僅當該筆長週期項目存在預留不足（`catchup_monthly_add > 0`）時，額外並列顯示「不足平攤：`$Y`」，避免每張短週期卡片重複出現 `$0`。
 _Avoid_: 分攤平滑 (amortization smoothing)、分期 (installment)、平滑化 (smoothing)、攤提 (proration)、每週項目直接除以 1 當成月繳或產生非整數倍碎數 (treating weekly as monthly divisor 1 or awkward fractional multipliers)、當月已繳納房租或帳單後仍從真實可支配現金重複扣除完整每月平均 (double-deducting already-paid recurring items from disposable cash)、將必付週期帳單準備金混入一般夢想儲蓄目標達成率 (polluting savings goals progress with mandatory recurring bill reserves)、預留金帳戶餘額不足時仍死板維持原每月平均導致到期日錢不夠付 (ignoring reserve shortfall and failing to spread deficit across remaining months before due date)
 
 **Scoped Cash Flow Forecast (三態現金流預測)**:

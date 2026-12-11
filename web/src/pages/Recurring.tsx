@@ -431,24 +431,31 @@ export default function Recurring() {
       <div className="recurring-stats-grid" style={{ marginBottom: 24 }}>
         <div className="stat-card">
           <span className="stat-label">
-            <span>本月週期支出待預留</span>
+            <span>週期支出預留</span>
             <FormulaTooltip
-              label="檢視本月週期支出待預留計算公式"
-              formula="本月待預留 ＝（週期支出每月平均總和 － 本月已繳份額）＋ 預留金不足往後平攤之本月追補額"
-              calculation={`每月平均 ${formatCurrency(amortize?.monthly_expense ?? 0)} - 本月已繳 ${formatCurrency(amortize?.settled_monthly_expense ?? 0)}${(amortize?.catchup_monthly_add ?? 0) > 0 ? ` + 預留不足追補 ${formatCurrency(amortize?.catchup_monthly_add ?? 0)}` : ''} = 本月尚需預留 ${formatCurrency(amortize?.remaining_monthly_expense ?? amortize?.monthly_expense ?? 0)}`}
+              label="檢視週期支出預留計算公式"
+              formula="本月預留 ＝ 週期支出每月平均 － 本月已繳份額；不足平攤 ＝ 前期預留金缺口往後平攤至下次繳款前剩餘月數之本月追補額"
+              calculation={`本月預留：每月平均 ${formatCurrency(amortize?.monthly_expense ?? 0)} - 本月已繳 ${formatCurrency(amortize?.settled_monthly_expense ?? 0)} = ${formatCurrency(amortize?.base_remaining_monthly_expense ?? Math.max(0, (amortize?.monthly_expense ?? 0) - (amortize?.settled_monthly_expense ?? 0)))}；不足平攤：${formatCurrency(amortize?.catchup_monthly_add ?? 0)}`}
             />
           </span>
-          <div className="stat-value" style={{ color: 'var(--color-danger)' }}>
-            {formatCurrency(amortize?.remaining_monthly_expense ?? amortize?.monthly_expense ?? 0)}
+          <div className="stat-split-values">
+            <div className="stat-split-item">
+              <span className="stat-split-label">本月預留</span>
+              <div className="stat-value" style={{ color: 'var(--color-danger)' }}>
+                {formatCurrency(amortize?.base_remaining_monthly_expense ?? Math.max(0, (amortize?.monthly_expense ?? 0) - (amortize?.settled_monthly_expense ?? 0)))}
+              </div>
+            </div>
+            <div className="stat-split-divider" aria-hidden="true" />
+            <div className="stat-split-item">
+              <span className="stat-split-label">不足平攤</span>
+              <div className="stat-value" style={{ color: (amortize?.catchup_monthly_add ?? 0) > 0 ? 'var(--color-danger)' : 'var(--text-muted)' }}>
+                {formatCurrency(amortize?.catchup_monthly_add ?? 0)}
+              </div>
+            </div>
           </div>
           <div className="stat-sub">
             <span>每月平均 {formatCurrency(amortize?.monthly_expense ?? 0)}</span>
             <span>已繳 {formatCurrency(amortize?.settled_monthly_expense ?? 0)}</span>
-            {(amortize?.catchup_monthly_add ?? 0) > 0 && (
-              <span style={{ color: 'var(--color-danger)', fontWeight: 700 }}>
-                含不足平攤 +{formatCurrency(amortize?.catchup_monthly_add ?? 0)}
-              </span>
-            )}
           </div>
         </div>
 
@@ -618,7 +625,7 @@ export default function Recurring() {
                       </div>
                     )}
 
-                    {/* 中層：關聯帳戶、每月平均與本月待預留 */}
+                    {/* 中層：關聯帳戶、每月平均與本月預留 / 不足平攤 */}
                     <div className="recurring-card-meta">
                       <span className="recurring-card-meta-item">
                         {item.account_name ? `關聯扣款帳戶：${item.account_name}` : '未指定關聯帳戶'}
@@ -629,9 +636,13 @@ export default function Recurring() {
                         </span>
                       )}
                       <span className="recurring-card-meta-item">
-                        本月待預留：{formatCurrency(item.remaining_monthly_share ?? (isSettled ? 0 : monthlyShare))}
-                        {catchupAdd > 0 && `（原 ${formatCurrency(monthlyShare)} + 追補 ${formatCurrency(catchupAdd)}）`}
+                        本月預留：{formatCurrency(item.base_remaining_monthly_share ?? (isSettled ? 0 : Math.max(0, monthlyShare - (item.settled_monthly_share ?? 0))))}
                       </span>
+                      {catchupAdd > 0 && (
+                        <span className="recurring-card-meta-item" style={{ color: 'var(--color-danger)', fontWeight: 600 }}>
+                          不足平攤：{formatCurrency(catchupAdd)}
+                        </span>
+                      )}
                     </div>
 
                     {/* 下層：獨立操作按鈕列 */}

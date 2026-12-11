@@ -172,6 +172,10 @@ describe('Weekly Recurring Items (#232, #233)', () => {
     expect(baseAmort.json.data.reserve_shortfall).toBe(27000);
     expect(baseAmort.json.data.catchup_monthly_add).toBe(9000);
     expect(baseAmort.json.data.remaining_monthly_expense).toBe(3390 + 9000);
+    const enrichedAnnual = baseAmort.json.data.items.find((i: { id: string }) => i.id === annualItem.id);
+    expect(enrichedAnnual.base_remaining_monthly_share).toBe(3000);
+    expect(enrichedAnnual.catchup_monthly_add).toBe(9000);
+    expect(enrichedAnnual.remaining_monthly_share).toBe(12000);
     expect(baseAmort.json.data.accumulated_sinking_fund).toBe(30000);
     expect(baseAmort.json.data.annual_total_expense).toBe(390 * 12 + 36000);
 

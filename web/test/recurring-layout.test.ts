@@ -44,4 +44,31 @@ describe('Recurring page anti-cramming layered layout & 2x2 summary grid', () =>
     expect(indexCss).toMatch(/\.recurring-card-actions\s*\{[^}]*flex-wrap:\s*wrap/s);
     expect(indexCss).toMatch(/@media\s*\(max-width:\s*640px\)\s*\{[^}]*\.recurring-stats-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/s);
   });
+
+  it('splits recurring reserve displays into separate 本月預留 and 不足平攤 numbers across Recurring and Dashboard', () => {
+    const dashboardTsx = readWebFile('src/pages/Dashboard.tsx');
+
+    // Recurring top stat card displays side-by-side dual big numbers
+    expect(recurringTsx).toContain('className="stat-split-values"');
+    expect(recurringTsx).toContain('<span className="stat-split-label">本月預留</span>');
+    expect(recurringTsx).toContain('<span className="stat-split-label">不足平攤</span>');
+    expect(recurringTsx).toContain('base_remaining_monthly_expense');
+    expect(recurringTsx).toContain('base_remaining_monthly_share');
+    expect(recurringTsx).not.toContain('含不足平攤 +');
+
+    // Single item card splits 本月預留 and conditional 不足平攤
+    expect(recurringTsx).toContain('本月預留：');
+    expect(recurringTsx).toContain('不足平攤：');
+    expect(recurringTsx).not.toContain('本月待預留：');
+
+    // Dashboard disposable cash card & financial tips split 本月預留 and 不足平攤
+    expect(dashboardTsx).toContain('baseRemainingMonthlyFixed');
+    expect(dashboardTsx).toContain('本月預留 ');
+    expect(dashboardTsx).toContain('不足平攤 ');
+    expect(dashboardTsx).not.toContain('週期待預留');
+    expect(dashboardTsx).not.toContain('（含追補 +');
+
+    // CSS defines .stat-split-values
+    expect(indexCss).toContain('.stat-split-values');
+  });
 });

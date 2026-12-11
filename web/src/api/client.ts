@@ -697,6 +697,7 @@ export interface RecurringItem {
   settled_source?: 'transaction' | 'manual' | null;
   settled_amount_this_cycle?: number;
   settled_monthly_share?: number;
+  base_remaining_monthly_share?: number;
   remaining_monthly_share?: number;
   accumulated_months?: number;
   accumulated_sinking_fund?: number;
