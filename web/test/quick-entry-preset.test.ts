@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { Account, QuickEntryPreset } from '../api/client';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import type { Account, QuickEntryPreset } from '../src/api/client';
 import {
   applyQuickEntryPreset,
   buildQuickPresetPayloadFromForm,
@@ -150,5 +152,28 @@ describe('quickEntryPreset (ADR-0049)', () => {
       is_shared: 0,
       account_id: null,
     });
+  });
+
+  it('defaults Dashboard quick preset bar to collapsed without localStorage persistence and centers expense/income buttons in manager modal', () => {
+    const readWebFile = (relPath: string) =>
+      readFileSync(resolve(process.cwd(), relPath), 'utf8');
+
+    const chipsTsx = readWebFile('src/components/QuickPresetChips.tsx');
+    const dashboardTsx = readWebFile('src/pages/Dashboard.tsx');
+    const managerTsx = readWebFile('src/components/QuickPresetsManagerModal.tsx');
+
+    // QuickPresetChips supports collapsible + defaultCollapsed without localStorage
+    expect(chipsTsx).toContain('collapsible = false');
+    expect(chipsTsx).toContain('defaultCollapsed = false');
+    expect(chipsTsx).toContain('aria-expanded={!isCollapsed}');
+    expect(chipsTsx).not.toContain('localStorage');
+
+    // Dashboard main quick preset bar sets collapsible + defaultCollapsed; modal bar stays expanded
+    expect(dashboardTsx).toMatch(/<QuickPresetChips[\s\S]*?collapsible[\s\S]*?defaultCollapsed[\s\S]*?presets=\{filterQuickPresetsByScope/);
+    expect(dashboardTsx).toMatch(/\{\/\* 常用記帳選項快捷套用 \(ADR-0049\) \*\/\}\s*<QuickPresetChips\s+presets=\{quickPresets\}/);
+
+    // QuickPresetsManagerModal centers both 支出 and 收入 buttons
+    expect(managerTsx).toMatch(/form\.type === 'expense'[\s\S]{0,160}justifyContent:\s*'center'[\s\S]{0,200}支出/);
+    expect(managerTsx).toMatch(/form\.type === 'income'[\s\S]{0,160}justifyContent:\s*'center'[\s\S]{0,260}收入/);
   });
 });

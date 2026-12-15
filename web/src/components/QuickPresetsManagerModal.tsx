@@ -213,7 +213,7 @@ export default function QuickPresetsManagerModal({
             <button
               type="button"
               className={`btn ${form.type === 'expense' ? 'btn-danger' : 'btn-secondary'}`}
-              style={{ padding: '7px 10px', fontSize: '0.85rem' }}
+              style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '7px 10px', fontSize: '0.85rem' }}
               onClick={() => setForm(p => ({ ...p, type: 'expense', category: CATEGORIES.expense[0] }))}
             >
               支出
@@ -221,7 +221,7 @@ export default function QuickPresetsManagerModal({
             <button
               type="button"
               className={`btn ${form.type === 'income' ? 'btn-primary' : 'btn-secondary'}`}
-              style={{ padding: '7px 10px', fontSize: '0.85rem', ...(form.type === 'income' ? { background: 'var(--color-success)' } : {}) }}
+              style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '7px 10px', fontSize: '0.85rem', ...(form.type === 'income' ? { background: 'var(--color-success)' } : {}) }}
               onClick={() => setForm(p => ({ ...p, type: 'income', category: CATEGORIES.income[0] }))}
             >
               收入

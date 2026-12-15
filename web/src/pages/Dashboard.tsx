@@ -255,9 +255,11 @@ export default function Dashboard() {
         <ScopeTabBar scope={viewScope} onChange={setViewScope} />
       </div>
 
-      {/* 常用記帳快捷列 (ADR-0049：隨視角頁籤過濾，空狀態顯示引導) */}
+      {/* 常用記帳快捷列 (ADR-0049：首頁預設收合，隨視角頁籤過濾，空狀態顯示引導) */}
       <div style={{ marginBottom: 20 }}>
         <QuickPresetChips
+          collapsible
+          defaultCollapsed
           presets={filterQuickPresetsByScope(quickPresets, viewScope)}
           onSelect={(preset) => {
             const modalAccounts = allAccounts.length > 0 ? allAccounts : accounts
