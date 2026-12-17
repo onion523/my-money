@@ -702,17 +702,24 @@ recurring.post('/:id/settle', async (c) => {
     ]);
   } else {
     // 移除該項目在該月份（或當前長週期區間內）的所有手動已繳紀錄
+    // 嚴禁使用含動態 UUID 之 LIKE 樣式（避免觸發 Cloudflare D1 50-byte SQLITE_LIMIT_LIKE_PATTERN_LENGTH 上限回 500，#259）
     const cycleM = CYCLE_MONTHS[existing.cycle] || 1;
+    const itemPrefix = `recurring:${id}:`;
+    const monthPrefix = `recurring:${id}:${targetYm}`;
     if (cycleM >= 2) {
       const [y, m] = targetYm.split('-').map(Number);
       const win = resolveLongCycleWindow(y, m, cycleM, Number(existing.month_of_cycle) || 1);
       await c.env.DB.prepare(
-        `DELETE FROM forecast_settled_events WHERE event_key LIKE ? AND substr(event_key, ?, 7) >= ? AND substr(event_key, ?, 7) <= ?`
-      ).bind(`recurring:${id}:%`, `recurring:${id}:`.length + 1, win.startYm, `recurring:${id}:`.length + 1, win.endYm).run();
+        `DELETE FROM forecast_settled_events WHERE substr(event_key, 1, ?) = ? AND substr(event_key, ?, 7) >= ? AND substr(event_key, ?, 7) <= ?`
+      ).bind(itemPrefix.length, itemPrefix, itemPrefix.length + 1, win.startYm, itemPrefix.length + 1, win.endYm).run();
+    } else if (existing.cycle === 'weekly') {
+      await c.env.DB.prepare(
+        `DELETE FROM forecast_settled_events WHERE substr(event_key, 1, ?) = ? OR (substr(event_key, 1, ?) = ? AND instr(event_key, ?) > 0)`
+      ).bind(monthPrefix.length, monthPrefix, itemPrefix.length, itemPrefix, `:${targetYm}`).run();
     } else {
       await c.env.DB.prepare(
-        `DELETE FROM forecast_settled_events WHERE event_key LIKE ?`
-      ).bind(`recurring:${id}:${targetYm}%`).run();
+        `DELETE FROM forecast_settled_events WHERE substr(event_key, 1, ?) = ?`
+      ).bind(monthPrefix.length, monthPrefix).run();
     }
   }
 

@@ -489,7 +489,7 @@ _Avoid_: 模除猜測 (modulo guessing)、固定雙數月 (hardcoded even months
    凡非「每月 (`cycle !== 'monthly'`)」之週期項目（包含每週、雙月、季、半年、年），於週期收支卡片副標題皆顯示 `換算每月平均：$X / 月`。
 2. **雙軌自動聯動「已發生／已繳」判定（Dual-Track Settled Detection）**：
    - **軌道一（實際收支明細自動比對）**：於該項目當前週期區間內（`monthly`/`weekly` 為當月 `YYYY-MM-01 ~ YYYY-MM-31`；長週期 `bimonthly`/`quarterly`/`semiannual`/`annual` 為最近一次應扣款月份至當月之該期區間），若 `transactions` 中存在同收支類型（`type`）、同公私帳歸屬（`is_shared`）且備註（`note`）包含或等於該週期項目名稱（不分大小寫）之收支紀錄，系統自動認定該期已發生／已繳（`settled_source = 'transaction'`；對 `weekly` 項目則統計當月實際已發生筆數或已繳金額，上限為當月應付額）。
-   - **軌道二（手動勾選「已繳」雙向同步）**：與 `forecast_settled_events`（`event_key` 為 `recurring:${id}:${YYYY-MM-DD}` 或 `recurring:${id}:${YYYY-MM}`）雙向互通。使用者可在「週期收支 (`Recurring.tsx`)」卡片上直接一鍵切換「本期已繳 / 標記已繳」，亦可在「現金流預測 (`Forecast.tsx`)」勾選已繳，兩端狀態即時同步（`settled_source = 'manual'`）。
+   - **軌道二（手動勾選「已繳」雙向同步）**：與 `forecast_settled_events`（`event_key` 為 `recurring:${id}:${YYYY-MM-DD}`、`recurring:${id}:${YYYY-MM}` 或信用卡週繳平移之 `recurring:${id}:${dueDate}:${chargeDate}`）雙向互通。使用者可在「週期收支 (`Recurring.tsx`)」卡片上直接一鍵切換「本期已繳 / 標記已繳」，亦可在「現金流預測 (`Forecast.tsx`)」勾選已繳，兩端狀態即時同步（`settled_source = 'manual'`）。取消已繳刪除 `forecast_settled_events` 時，嚴禁使用含動態 UUID 之 `LIKE` 樣式（避免觸發 Cloudflare D1 50-byte `SQLITE_LIMIT_LIKE_PATTERN_LENGTH` 溢位回 500），一律改以 `substr(event_key, 1, ?) = ?` 前綴比對（每週項目同步涵蓋信用卡平移之 `:${targetYm}` 紀錄）。
 3. **精準當月待預留額（`remainingMonthlyFixed`）與防雙扣機制**：
    - **當月應付短週期（`weekly` / `monthly`）與當月剛好到期之長週期項目**：若本期已繳，則當月待預留額為 `$0`（因款項已從銀行／現金扣除或計入信用卡欠款，不再重複雙扣）；若尚未繳（或 `weekly` 僅部分週次已繳），則預留當月尚未繳納之剩餘金額。
    - **當月未到期、但在未來一年內會到期之長週期項目（`bimonthly` / `quarterly` / `semiannual` / `annual`）**：若該期尚未提前繳納，則於當月繼續預留其「每月平均攤提額（`amount / cycleMonths`）」，確保當月應提撥之準備金不被花掉；若該期已提前繳清，則當月攤提預留為 `$0`。

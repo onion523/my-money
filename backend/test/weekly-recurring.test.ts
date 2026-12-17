@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { createHarness, FIXED_NOW, USER1, type Harness } from './harness';
 
 describe('Weekly Recurring Items (#232, #233)', () => {
@@ -400,5 +402,118 @@ describe('Weekly Recurring Items (#232, #233)', () => {
 
     // Clean up
     await h.request(`/recurring/${createdId}`, { method: 'DELETE', user: USER1 });
+  });
+
+  it('#259: unsets settled state via POST /recurring/:id/settle {settled:false} for 36-char UUID monthly & weekly (including credit card shifted) items without hitting D1 50-byte LIKE limit', async () => {
+    // 0. Static guard: settle DELETE queries must never use dynamic event_key LIKE ?
+    const recurringHandlerSrc = readFileSync(resolve(process.cwd(), 'src/handlers/recurring.ts'), 'utf8');
+    expect(recurringHandlerSrc).not.toContain('DELETE FROM forecast_settled_events WHERE event_key LIKE');
+
+    // 1. Monthly item (UUID id) -> settle true -> settle false (2026-06), preserving other month (2026-05)
+    const monthlyRes = await h.request('/recurring', {
+      method: 'POST',
+      user: USER1,
+      body: {
+        name: '手機月租費',
+        type: 'expense',
+        category: '數位訂閱',
+        amount: 499,
+        cycle: 'monthly',
+        day_of_cycle: 15,
+        is_shared: 0,
+      },
+    });
+    expect(monthlyRes.status).toBe(201);
+    const monthlyId = monthlyRes.json.data.id as string;
+    expect(monthlyId.length).toBeGreaterThanOrEqual(36);
+
+    // Seed an older month settled event (2026-05) that must NOT be deleted when unsetting 2026-06
+    const mayKey = `recurring:${monthlyId}:2026-05-15`;
+    await h.request('/forecast/settle', {
+      method: 'POST',
+      user: USER1,
+      body: { event_key: mayKey, settled: true },
+    });
+
+    const settleMonthly = await h.request(`/recurring/${monthlyId}/settle`, {
+      method: 'POST',
+      user: USER1,
+      body: { settled: true, month: '2026-06' },
+    });
+    expect(settleMonthly.status).toBe(200);
+
+    const amortSettled = await h.request('/recurring/amortize?scope=personal', { user: USER1 });
+    const settledMonthlyItem = amortSettled.json.data.items.find((i: { id: string }) => i.id === monthlyId);
+    expect(settledMonthlyItem.is_settled_current_cycle).toBe(true);
+
+    const unsettleMonthly = await h.request(`/recurring/${monthlyId}/settle`, {
+      method: 'POST',
+      user: USER1,
+      body: { settled: false, month: '2026-06' },
+    });
+    expect(unsettleMonthly.status).toBe(200);
+    expect(unsettleMonthly.json.data.is_settled).toBe(false);
+
+    const amortUnsettled = await h.request('/recurring/amortize?scope=personal', { user: USER1 });
+    const unsettledMonthlyItem = amortUnsettled.json.data.items.find((i: { id: string }) => i.id === monthlyId);
+    expect(unsettledMonthlyItem.is_settled_current_cycle).toBe(false);
+
+    // Confirm 2026-05 settled key was preserved
+    const mayStillExists = await h.db
+      .prepare('SELECT event_key FROM forecast_settled_events WHERE event_key = ?')
+      .bind(mayKey)
+      .first();
+    expect(mayStillExists).toBeTruthy();
+
+    // 2. Weekly credit card item (UUID id) -> settle shifted card key (due in 2026-07, charge in 2026-06) & month key -> unsettle 2026-06 clears both
+    const weeklyRes = await h.request('/recurring', {
+      method: 'POST',
+      user: USER1,
+      body: {
+        name: '每週咖啡豆',
+        type: 'expense',
+        category: '餐飲',
+        amount: 350,
+        cycle: 'weekly',
+        day_of_cycle: 1,
+        account_id: 'a_card1',
+        is_shared: 0,
+      },
+    });
+    expect(weeklyRes.status).toBe(201);
+    const weeklyId = weeklyRes.json.data.id as string;
+
+    const shiftedCardKey = `recurring:${weeklyId}:2026-07-25:2026-06-15`;
+    await h.request('/forecast/settle', {
+      method: 'POST',
+      user: USER1,
+      body: { event_key: shiftedCardKey, settled: true },
+    });
+    await h.request(`/recurring/${weeklyId}/settle`, {
+      method: 'POST',
+      user: USER1,
+      body: { settled: true, month: '2026-06' },
+    });
+
+    const unsettleWeekly = await h.request(`/recurring/${weeklyId}/settle`, {
+      method: 'POST',
+      user: USER1,
+      body: { settled: false, month: '2026-06' },
+    });
+    expect(unsettleWeekly.status).toBe(200);
+
+    const amortWeeklyAfter = await h.request('/recurring/amortize?scope=personal', { user: USER1 });
+    const weeklyAfter = amortWeeklyAfter.json.data.items.find((i: { id: string }) => i.id === weeklyId);
+    expect(weeklyAfter.is_settled_current_cycle).toBe(false);
+    expect(weeklyAfter.settled_amount_this_cycle).toBe(0);
+
+    // Clean up
+    await h.request('/forecast/settle', {
+      method: 'POST',
+      user: USER1,
+      body: { event_key: mayKey, settled: false },
+    });
+    await h.request(`/recurring/${monthlyId}`, { method: 'DELETE', user: USER1 });
+    await h.request(`/recurring/${weeklyId}`, { method: 'DELETE', user: USER1 });
   });
 });
