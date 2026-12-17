@@ -174,7 +174,7 @@ describe('Auth & OAuth 2.1 (#194)', () => {
       expect(meta.response_types_supported).toEqual(['code']);
       expect(meta.grant_types_supported).toEqual(['authorization_code', 'refresh_token']);
       expect(meta.code_challenge_methods_supported).toEqual(['S256']);
-      expect(meta.scopes_supported).toEqual(['full']);
+      expect(meta.scopes_supported).toEqual(['full', 'read', 'transactions:write', 'transactions:delete']);
     });
 
     it('completes full authorization_code + PKCE flow, issues 15m access token, and calls API', async () => {

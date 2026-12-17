@@ -15,6 +15,7 @@ import { renderOAuthErrorPage, renderOAuthLoginPage, type OAuthLoginMode, loginD
 import { claimDpopJti, ensureDpopSchema, verifyDpopProof } from '../middleware/dpop';
 import { verifyPasskeyAssertion } from './passkey';
 import { requestPasswordResetOtp, verifyAndResetPassword } from './passwordReset';
+import { MCP_SCOPES, parseAndValidateMcpScopes } from './accessTokens';
 
 export const ACCESS_TOKEN_TTL_SECONDS = 15 * 60; // 15 分鐘
 export const SESSION_IDLE_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 天
@@ -92,12 +93,117 @@ export async function ensureOAuthSchema(db: D1Database): Promise<void> {
   for (const sql of stmts) {
     await db.prepare(sql).run();
   }
-  try {
-    await db.prepare('ALTER TABLE users ADD COLUMN legacy_token_valid_after INTEGER').run();
-  } catch {
-    // 欄位已存在時忽略
+  const alterStmts = [
+    'ALTER TABLE users ADD COLUMN legacy_token_valid_after INTEGER',
+    "ALTER TABLE sessions ADD COLUMN scope TEXT NOT NULL DEFAULT 'full'",
+    'ALTER TABLE sessions ADD COLUMN resource TEXT',
+    'ALTER TABLE sessions ADD COLUMN client_name TEXT',
+    'ALTER TABLE oauth_codes ADD COLUMN resource TEXT',
+    'ALTER TABLE oauth_codes ADD COLUMN client_name TEXT',
+    'ALTER TABLE oauth_tx ADD COLUMN resource TEXT',
+    'ALTER TABLE oauth_tx ADD COLUMN client_name TEXT',
+  ];
+  for (const sql of alterStmts) {
+    try {
+      await db.prepare(sql).run();
+    } catch {
+      // 欄位已存在時忽略
+    }
   }
   initializedDbs.add(db as unknown as object);
+}
+
+export function isFirstPartyClientId(clientId: string): boolean {
+  return clientId === 'web' || clientId === 'ios';
+}
+
+function isPrivateOrLocalHostname(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  if (h === 'localhost' || h === '::1' || h === '[::1]' || h.endsWith('.local') || h.endsWith('.internal')) {
+    return true;
+  }
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) {
+    const parts = h.split('.').map(Number);
+    if (parts[0] === 10 || parts[0] === 127 || parts[0] === 0) return true;
+    if (parts[0] === 169 && parts[1] === 254) return true;
+    if (parts[0] === 192 && parts[1] === 168) return true;
+    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+  }
+  return false;
+}
+
+export function isCimdClientId(clientId: string): boolean {
+  if (!clientId.startsWith('https://')) return false;
+  try {
+    const u = new URL(clientId);
+    if (u.protocol !== 'https:' || !u.hostname || !u.pathname || u.pathname === '/') return false;
+    if (u.username || u.password || u.hash) return false;
+    if (isPrivateOrLocalHostname(u.hostname)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+type CimdFetcher = (url: string) => Promise<Response>;
+let customCimdFetcher: CimdFetcher | null = null;
+export function setCimdFetcherForTest(fn: CimdFetcher | null): void {
+  customCimdFetcher = fn;
+}
+
+export interface ResolvedClientInfo {
+  clientId: string;
+  clientName: string;
+  redirectUris: string[];
+  isFirstParty: boolean;
+}
+
+export async function resolveClientInfo(
+  clientId: string,
+  env: Env
+): Promise<ResolvedClientInfo | null> {
+  const firstPartyUris = getAllowedRedirectUris(clientId, env);
+  if (firstPartyUris) {
+    return {
+      clientId,
+      clientName: getClientDisplayName(clientId),
+      redirectUris: firstPartyUris,
+      isFirstParty: true,
+    };
+  }
+  if (!isCimdClientId(clientId)) {
+    return null;
+  }
+  try {
+    const fetcher = customCimdFetcher ?? ((url: string) => fetch(url, { headers: { Accept: 'application/json' } }));
+    const res = await fetcher(clientId);
+    if (!res.ok) return null;
+    const doc = (await res.json()) as {
+      client_id?: unknown;
+      client_name?: unknown;
+      redirect_uris?: unknown;
+    };
+    if (doc.client_id !== clientId) return null;
+    if (!Array.isArray(doc.redirect_uris) || doc.redirect_uris.length === 0) return null;
+    const uris = doc.redirect_uris.filter((u): u is string => typeof u === 'string' && u.length > 0);
+    if (uris.length === 0) return null;
+    const clientName =
+      typeof doc.client_name === 'string' && doc.client_name.trim()
+        ? doc.client_name.trim().slice(0, 80)
+        : new URL(clientId).hostname;
+    return {
+      clientId,
+      clientName,
+      redirectUris: uris,
+      isFirstParty: false,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function getCanonicalMcpResource(reqUrl: string): string {
+  return `${new URL(reqUrl).origin}/mcp`;
 }
 
 export function getAllowedRedirectUris(clientId: string, env: Env): string[] | null {
@@ -379,10 +485,11 @@ oauth.get('/authorize', async (c) => {
   const codeChallenge = c.req.query('code_challenge') || '';
   const codeChallengeMethod = c.req.query('code_challenge_method') || '';
   const state = c.req.query('state') || '';
-  const scope = c.req.query('scope') || 'full';
+  const rawScope = c.req.query('scope') || '';
+  const rawResource = c.req.query('resource') || '';
 
-  const allowedUris = getAllowedRedirectUris(clientId, c.env);
-  if (!allowedUris || !redirectUri || !allowedUris.includes(redirectUri)) {
+  const clientInfo = await resolveClientInfo(clientId, c.env);
+  if (!clientInfo || !redirectUri || !clientInfo.redirectUris.includes(redirectUri)) {
     return c.html(
       renderOAuthErrorPage('無效的授權請求', 'client_id 或 redirect_uri 未經允許，無法進行重導。'),
       400
@@ -395,42 +502,67 @@ oauth.get('/authorize', async (c) => {
   if (!codeChallenge || codeChallengeMethod !== 'S256') {
     return redirectWithError(c, redirectUri, 'invalid_request', '必須提供 PKCE code_challenge 與 S256', state);
   }
-  if (scope !== 'full') {
-    return redirectWithError(c, redirectUri, 'invalid_scope', '不支援的 scope', state);
+
+  let normalizedScope = 'full';
+  let boundResource: string | null = null;
+  let requestedMcpScopes: string[] | undefined;
+
+  if (clientInfo.isFirstParty) {
+    normalizedScope = rawScope || 'full';
+    if (normalizedScope !== 'full') {
+      return redirectWithError(c, redirectUri, 'invalid_scope', '不支援的 scope', state);
+    }
+  } else {
+    const canonicalResource = getCanonicalMcpResource(c.req.url);
+    if (rawResource && rawResource !== canonicalResource) {
+      return redirectWithError(c, redirectUri, 'invalid_target', '不支援的 resource 目標，僅允許公開 /mcp 端點', state);
+    }
+    boundResource = canonicalResource;
+    const parsedScopes = parseAndValidateMcpScopes(rawScope || 'read', false);
+    if (!parsedScopes) {
+      return redirectWithError(c, redirectUri, 'invalid_scope', '不支援的 scope（僅允許 read、transactions:write、transactions:delete）', state);
+    }
+    // 確保至少包含 read
+    const withRead = parsedScopes.includes('read') ? parsedScopes : ['read', ...parsedScopes];
+    requestedMcpScopes = withRead;
+    normalizedScope = withRead.join(' ');
   }
 
   const now = Math.floor(Date.now() / 1000);
   const txToken = randomToken(24);
   const txHash = await sha256Base64url(txToken);
   await c.env.DB.prepare(
-    `INSERT INTO oauth_tx (tx_hash, client_id, redirect_uri, code_challenge, state, scope, expires_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO oauth_tx (tx_hash, client_id, redirect_uri, code_challenge, state, scope, expires_at, resource, client_name)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
-    .bind(txHash, clientId, redirectUri, codeChallenge, state, scope, now + TX_TTL_SECONDS)
+    .bind(txHash, clientId, redirectUri, codeChallenge, state, normalizedScope, now + TX_TTL_SECONDS, boundResource, clientInfo.clientName)
     .run();
 
   const scriptNonce = randomToken(16);
   applySecurityHeaders(c, scriptNonce);
   const rawMode = c.req.query('mode');
   const mode: OAuthLoginMode =
-    rawMode === 'register' || rawMode === 'forgot' || rawMode === 'reset' ? rawMode : 'login';
+    !clientInfo.isFirstParty
+      ? (rawMode === 'forgot' || rawMode === 'reset' ? rawMode : 'login')
+      : (rawMode === 'register' || rawMode === 'forgot' || rawMode === 'reset' ? rawMode : 'login');
   const display = parseLoginDisplay(c.req.query('biometry'), c.req.query('font_scale'));
   const html = renderOAuthLoginPage({
     csrfToken: txToken,
     mode,
-    clientLabel: getClientDisplayName(clientId),
+    clientLabel: clientInfo.clientName,
     switchUrlBase: buildSwitchUrlBase(
       {
         client_id: clientId,
         redirect_uri: redirectUri,
         code_challenge: codeChallenge,
         state,
-        scope,
+        scope: normalizedScope,
       },
       display
     ),
     scriptNonce,
     display,
+    ...(requestedMcpScopes ? { consent: { clientName: clientInfo.clientName, requestedScopes: requestedMcpScopes } } : {}),
   });
   return c.html(html, 200);
 });
@@ -450,7 +582,7 @@ oauth.post('/authorize', async (c) => {
 
   const txHash = await sha256Base64url(txToken);
   const tx = await c.env.DB.prepare(
-    `SELECT client_id, redirect_uri, code_challenge, state, scope, expires_at, used_at
+    `SELECT client_id, redirect_uri, code_challenge, state, scope, expires_at, used_at, resource, client_name
      FROM oauth_tx WHERE tx_hash = ?`
   )
     .bind(txHash)
@@ -462,15 +594,32 @@ oauth.post('/authorize', async (c) => {
       scope: string;
       expires_at: number;
       used_at: number | null;
+      resource: string | null;
+      client_name: string | null;
     }>();
 
   if (!tx || tx.used_at !== null || tx.expires_at < now) {
-    return c.html(renderOAuthErrorPage('登入階段已逾時', '請回到應用程式重新發起登入。', backUrl), 403);
+    const isThirdPartyExpired = tx ? !isFirstPartyClientId(tx.client_id) : false;
+    return c.html(
+      renderOAuthErrorPage(
+        '授權請求已失效',
+        '請回到應用程式重新連結。',
+        isThirdPartyExpired ? undefined : backUrl,
+        'OAUTH_REQUEST_GONE'
+      ),
+      410
+    );
   }
+
+  const isThirdParty = !isFirstPartyClientId(tx.client_id);
+  const txClientLabel = tx.client_name || getClientDisplayName(tx.client_id);
+  const txRequestedScopes = isThirdParty ? tx.scope.split(/\s+/).filter(Boolean) : undefined;
 
   const rawMode = body.get('mode');
   const mode: OAuthLoginMode =
-    rawMode === 'register' || rawMode === 'forgot' || rawMode === 'reset' ? rawMode : 'login';
+    isThirdParty
+      ? (rawMode === 'forgot' || rawMode === 'reset' ? rawMode : 'login')
+      : (rawMode === 'register' || rawMode === 'forgot' || rawMode === 'reset' ? rawMode : 'login');
   const email = (body.get('email') || '').trim().toLowerCase();
   const password = body.get('password') || '';
   const name = (body.get('name') || '').trim();
@@ -492,10 +641,11 @@ oauth.post('/authorize', async (c) => {
         name,
         error: viewOpts.error,
         notice: viewOpts.notice,
-        clientLabel: getClientDisplayName(tx.client_id),
+        clientLabel: txClientLabel,
         switchUrlBase,
         scriptNonce,
         display,
+        ...(txRequestedScopes ? { consent: { clientName: txClientLabel, requestedScopes: txRequestedScopes } } : {}),
       }),
       viewOpts.status
     );
@@ -599,21 +749,35 @@ oauth.post('/authorize', async (c) => {
     .bind(now, txHash)
     .run();
   if (!claimTx.meta.changes) {
-    return c.html(renderOAuthErrorPage('登入階段已逾時', '請回到應用程式重新發起登入。', backUrl), 403);
+    return c.html(
+      renderOAuthErrorPage('授權請求已失效', '請回到應用程式重新連結。', isThirdParty ? undefined : backUrl, 'OAUTH_REQUEST_GONE'),
+      410
+    );
+  }
+
+  let finalScope = tx.scope;
+  if (isThirdParty) {
+    const submittedScopes = body.getAll('granted_scope').map((s) => s.trim()).filter(Boolean);
+    const allowedSet = new Set(txRequestedScopes ?? ['read']);
+    const granted = submittedScopes.filter((s) => allowedSet.has(s));
+    if (!granted.includes('read')) granted.unshift('read');
+    finalScope = Array.from(new Set(granted)).join(' ');
   }
 
   const code = randomToken(32);
   const codeHash = await sha256Base64url(code);
   await c.env.DB.prepare(
-    `INSERT INTO oauth_codes (code_hash, user_id, client_id, redirect_uri, code_challenge, scope, expires_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO oauth_codes (code_hash, user_id, client_id, redirect_uri, code_challenge, scope, expires_at, resource, client_name)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
-    .bind(codeHash, authenticatedUserId, tx.client_id, tx.redirect_uri, tx.code_challenge, tx.scope, now + AUTH_CODE_TTL_SECONDS)
+    .bind(codeHash, authenticatedUserId, tx.client_id, tx.redirect_uri, tx.code_challenge, finalScope, now + AUTH_CODE_TTL_SECONDS, tx.resource, tx.client_name)
     .run();
 
   const redirectUrl = new URL(tx.redirect_uri);
   redirectUrl.searchParams.set('code', code);
   if (tx.state) redirectUrl.searchParams.set('state', tx.state);
+  // RFC 9207：附上授權伺服器 issuer 防止 mix-up 攻擊
+  redirectUrl.searchParams.set('iss', new URL(c.req.url).origin);
   // 按「用 Face ID 登入」送出的:App 據此在登入後綁定生物辨識(#354)。
   if (mode === 'login' && body.get('biometric') === '1') redirectUrl.searchParams.set('biometric', '1');
   return c.redirect(redirectUrl.toString(), 302);
@@ -681,7 +845,11 @@ oauth.post('/token', async (c) => {
     return oauthError(c, 'invalid_dpop_proof', description);
   };
 
+  const reqClientId = body.get('client_id') || '';
+  const isFirstPartyTokenReq = isFirstPartyClientId(reqClientId);
+
   // DPoP proof：先於授權碼 / Refresh Token 消費前驗證，時鐘誤差時 client 可用同一授權碼重試
+  // 第三方 MCP OAuth client（非 web/ios）不強制要求 DPoP（ADR-0050）
   let dpopJkt: string | null = null;
   const dpopHeader = c.req.header('DPoP');
   if (dpopHeader) {
@@ -692,7 +860,7 @@ oauth.post('/token', async (c) => {
       return dpopError('DPoP proof 已被使用');
     }
     dpopJkt = verified.jkt;
-  } else if (c.env.DPOP_REQUIRED === 'true' && grantType === 'authorization_code') {
+  } else if (c.env.DPOP_REQUIRED === 'true' && grantType === 'authorization_code' && isFirstPartyTokenReq) {
     return dpopError('必須提供 DPoP proof');
   }
 
@@ -701,13 +869,13 @@ oauth.post('/token', async (c) => {
     const redirectUri = body.get('redirect_uri') || '';
     const clientId = body.get('client_id') || '';
     const codeVerifier = body.get('code_verifier') || '';
+    const requestedResource = body.get('resource') || '';
 
     if (!code || !redirectUri || !clientId || !codeVerifier) {
       return oauthError(c, 'invalid_request', '缺少必要參數');
     }
 
-    const allowedUris = getAllowedRedirectUris(clientId, c.env);
-    if (!allowedUris) {
+    if (!isFirstPartyClientId(clientId) && !isCimdClientId(clientId)) {
       return oauthError(c, 'invalid_client', '無效的 client_id', 401);
     }
 
@@ -725,7 +893,7 @@ oauth.post('/token', async (c) => {
     }
 
     const codeRow = await c.env.DB.prepare(
-      'SELECT user_id, client_id, redirect_uri, code_challenge, scope, expires_at FROM oauth_codes WHERE code_hash = ?'
+      'SELECT user_id, client_id, redirect_uri, code_challenge, scope, expires_at, resource, client_name FROM oauth_codes WHERE code_hash = ?'
     )
       .bind(codeHash)
       .first<{
@@ -735,6 +903,8 @@ oauth.post('/token', async (c) => {
         code_challenge: string;
         scope: string;
         expires_at: number;
+        resource: string | null;
+        client_name: string | null;
       }>();
 
     if (
@@ -744,6 +914,10 @@ oauth.post('/token', async (c) => {
       codeRow.redirect_uri !== redirectUri
     ) {
       return oauthError(c, 'invalid_grant', '授權碼無效或已過期');
+    }
+
+    if (codeRow.resource && requestedResource && requestedResource !== codeRow.resource) {
+      return oauthError(c, 'invalid_target', 'resource 與授權請求不符');
     }
 
     const computedChallenge = await sha256Base64url(codeVerifier);
@@ -759,15 +933,17 @@ oauth.post('/token', async (c) => {
     }
 
     const sessionId = generateId();
-    const deviceName = parseDeviceName(c.req.header('User-Agent'));
+    const deviceName = codeRow.client_name && !isFirstPartyClientId(clientId)
+      ? codeRow.client_name
+      : parseDeviceName(c.req.header('User-Agent'));
     const refreshToken = randomToken(32);
     const refreshHash = await sha256Base64url(refreshToken);
 
     await c.env.DB.batch([
       c.env.DB.prepare(
-        `INSERT INTO sessions (id, user_id, client_id, device_name, created_at, last_used_at, expires_at, dpop_jkt)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      ).bind(sessionId, user.id, clientId, deviceName, now, now, now + SESSION_IDLE_TTL_SECONDS, dpopJkt),
+        `INSERT INTO sessions (id, user_id, client_id, device_name, created_at, last_used_at, expires_at, dpop_jkt, scope, resource, client_name)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(sessionId, user.id, clientId, deviceName, now, now, now + SESSION_IDLE_TTL_SECONDS, dpopJkt, codeRow.scope, codeRow.resource, codeRow.client_name),
       c.env.DB.prepare(
         `INSERT INTO refresh_tokens (token_hash, session_id, created_at)
          VALUES (?, ?, ?)`
@@ -782,6 +958,7 @@ oauth.post('/token', async (c) => {
         sid: sessionId,
         client_id: clientId,
         scope: codeRow.scope,
+        ...(codeRow.resource ? { aud: codeRow.resource } : {}),
         ...(dpopJkt ? { cnf: { jkt: dpopJkt } } : {}),
       },
       getSecret(c.env),
@@ -806,7 +983,7 @@ oauth.post('/token', async (c) => {
     if (!refreshToken || !clientId) {
       return oauthError(c, 'invalid_request', '缺少必要參數');
     }
-    if (!getAllowedRedirectUris(clientId, c.env)) {
+    if (!isFirstPartyClientId(clientId) && !isCimdClientId(clientId)) {
       return oauthError(c, 'invalid_client', '無效的 client_id', 401);
     }
 
@@ -816,6 +993,7 @@ oauth.post('/token', async (c) => {
     const row = await c.env.DB.prepare(
       `SELECT rt.token_hash, rt.session_id, rt.rotated_at, rt.grace_token_encrypted,
               s.user_id, s.client_id, s.expires_at, s.revoked_at, s.dpop_jkt,
+              COALESCE(s.scope, 'full') as scope, s.resource,
               u.email, u.name
        FROM refresh_tokens rt
        JOIN sessions s ON s.id = rt.session_id
@@ -833,6 +1011,8 @@ oauth.post('/token', async (c) => {
         expires_at: number;
         revoked_at: number | null;
         dpop_jkt: string | null;
+        scope: string;
+        resource: string | null;
         email: string;
         name: string;
       }>();
@@ -846,7 +1026,7 @@ oauth.post('/token', async (c) => {
       if (!dpopJkt || dpopJkt !== row.dpop_jkt) {
         return dpopError('此工作階段已綁定金鑰，必須使用相同金鑰的 DPoP proof');
       }
-    } else if (c.env.DPOP_REQUIRED === 'true') {
+    } else if (c.env.DPOP_REQUIRED === 'true' && isFirstPartyClientId(clientId)) {
       return oauthError(c, 'invalid_grant', '此工作階段未綁定金鑰，請重新登入');
     }
 
@@ -903,6 +1083,7 @@ oauth.post('/token', async (c) => {
       return oauthError(c, 'invalid_grant', 'Refresh Token 無法更新');
     }
 
+    const resolvedScope = row.scope || 'full';
     const accessToken = await createJWT(
       {
         sub: row.user_id,
@@ -910,7 +1091,8 @@ oauth.post('/token', async (c) => {
         name: row.name,
         sid: row.session_id,
         client_id: clientId,
-        scope: 'full',
+        scope: resolvedScope,
+        ...(row.resource ? { aud: row.resource } : {}),
         ...(row.dpop_jkt ? { cnf: { jkt: row.dpop_jkt } } : {}),
       },
       secret,
@@ -924,7 +1106,7 @@ oauth.post('/token', async (c) => {
       token_type: row.dpop_jkt ? 'DPoP' : 'Bearer',
       expires_in: ACCESS_TOKEN_TTL_SECONDS,
       refresh_token: nextRefreshToken,
-      scope: 'full',
+      scope: resolvedScope,
     });
   }
 
@@ -962,9 +1144,22 @@ export function buildOAuthMetadata(reqUrl: string) {
     response_types_supported: ['code'],
     grant_types_supported: ['authorization_code', 'refresh_token'],
     code_challenge_methods_supported: ['S256'],
-    scopes_supported: ['full'],
+    scopes_supported: ['full', ...MCP_SCOPES],
     token_endpoint_auth_methods_supported: ['none'],
     dpop_signing_alg_values_supported: ['ES256'],
+    client_id_metadata_document_supported: true,
+    authorization_response_iss_parameter_supported: true,
+  };
+}
+
+// RFC 9728 OAuth 2.0 Protected Resource Metadata
+export function buildProtectedResourceMetadata(reqUrl: string) {
+  const origin = new URL(reqUrl).origin;
+  return {
+    resource: `${origin}/mcp`,
+    authorization_servers: [origin],
+    scopes_supported: [...MCP_SCOPES],
+    bearer_methods_supported: ['header'],
   };
 }
 

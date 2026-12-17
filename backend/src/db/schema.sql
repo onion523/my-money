@@ -179,7 +179,10 @@ CREATE TABLE IF NOT EXISTS sessions (
   last_used_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
   revoked_at INTEGER,
-  dpop_jkt TEXT
+  dpop_jkt TEXT,
+  scope TEXT NOT NULL DEFAULT 'full',
+  resource TEXT,
+  client_name TEXT
 );
 
 CREATE TABLE IF NOT EXISTS oauth_codes (
@@ -190,7 +193,9 @@ CREATE TABLE IF NOT EXISTS oauth_codes (
   code_challenge TEXT NOT NULL,
   scope TEXT NOT NULL,
   expires_at INTEGER NOT NULL,
-  used_at INTEGER
+  used_at INTEGER,
+  resource TEXT,
+  client_name TEXT
 );
 
 CREATE TABLE IF NOT EXISTS refresh_tokens (
@@ -217,7 +222,9 @@ CREATE TABLE IF NOT EXISTS oauth_tx (
   state TEXT NOT NULL,
   scope TEXT NOT NULL,
   expires_at INTEGER NOT NULL,
-  used_at INTEGER
+  used_at INTEGER,
+  resource TEXT,
+  client_name TEXT
 );
 
 CREATE TABLE IF NOT EXISTS dpop_jti (
@@ -279,4 +286,40 @@ CREATE TABLE IF NOT EXISTS quick_entry_presets (
 );
 
 CREATE INDEX IF NOT EXISTS idx_quick_entry_presets_user_order ON quick_entry_presets(user_id, sort_order, created_at);
+
+-- 個人存取權杖 (PAT, ADR-0050)
+CREATE TABLE IF NOT EXISTS access_tokens (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  last4 TEXT NOT NULL,
+  scopes TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  last_used_at INTEGER,
+  revoked_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_access_tokens_user ON access_tokens(user_id, created_at DESC);
+
+-- MCP 寫入／刪除稽核日誌 (ADR-0050)
+CREATE TABLE IF NOT EXISTS mcp_audit_logs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  actor_credential TEXT NOT NULL,
+  tool_name TEXT NOT NULL,
+  target_id TEXT,
+  status TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_mcp_audit_user ON mcp_audit_logs(user_id, created_at DESC);
+
+-- MCP 憑證級別限流 (ADR-0050)
+CREATE TABLE IF NOT EXISTS mcp_rate_limits (
+  credential_key TEXT PRIMARY KEY,
+  window_start INTEGER NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0
+);
 

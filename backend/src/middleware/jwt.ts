@@ -184,9 +184,17 @@ export async function authMiddleware(
   if (!token) {
     return unauthorized(c, '未授權，請先登入');
   }
+  // 嚴格憑證路由隔離 (ADR-0050)：個人存取權杖 (PAT) 僅能存取 /mcp，禁止呼叫 REST API
+  if (token.startsWith('mymoney_pat_')) {
+    return unauthorized(c, '個人存取權杖僅限存取 /mcp 端點');
+  }
   const payload = await verifyJWT(token, c.env.JWT_SECRET || 'dev-secret-key');
   if (!payload) {
     return unauthorized(c, 'Token 無效或已過期', dpopToken ? 'DPoP' : 'Bearer');
+  }
+  // 嚴格憑證路由隔離 (ADR-0050)：MCP OAuth Token (具 aud 或非 full scope) 禁止呼叫 REST API
+  if (payload.aud || (payload.sid && payload.scope && payload.scope !== 'full')) {
+    return unauthorized(c, '此憑證僅限存取 /mcp 端點');
   }
   if (payload.sid && fromQuery) {
     return unauthorized(c, 'Access Token 不可透過網址參數傳遞');

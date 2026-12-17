@@ -127,6 +127,9 @@ const del = <T>(path: string) => request<T>(path, { method: 'DELETE' });
 export interface SessionInfo {
   id: string;
   client_id: string;
+  client_name?: string | null;
+  scope?: string;
+  is_third_party?: boolean;
   device_name: string;
   created_at: number;
   last_used_at: number;
@@ -134,13 +137,41 @@ export interface SessionInfo {
   current: boolean;
 }
 
+export interface PersonalAccessTokenInfo {
+  id: string;
+  name: string;
+  last4: string;
+  scopes: string[];
+  expires_at: number;
+  last_used_at: number | null;
+  created_at: number;
+  expired?: boolean;
+}
+
+export interface CreatedPersonalAccessToken {
+  id: string;
+  name: string;
+  token: string;
+  last4: string;
+  scopes: string[];
+  expires_at: number;
+  created_at: number;
+}
+
 export const authApi = {
   sessions: () => get<SessionInfo[]>('/auth/sessions'),
   revokeSession: (id: string) => del<{ id: string }>(`/auth/sessions/${id}`),
   revokeOtherSessions: () => del<{ revoked_count: number }>('/auth/sessions?scope=others'),
-  changePassword: (body: { current_password: string; new_password: string }) =>
-    post<{ message: string }>('/auth/password', body),
+  changePassword: (body: { current_password: string; new_password: string; revoke_access_tokens?: boolean }) =>
+    post<{ message: string; revoked_tokens_count?: number }>('/auth/password', body),
   deleteAccount: () => del<{ message: string }>('/auth/account'),
+};
+
+export const accessTokensApi = {
+  list: () => get<PersonalAccessTokenInfo[]>('/auth/tokens'),
+  create: (body: { name: string; scopes: string[]; expires_in_days: number }) =>
+    post<CreatedPersonalAccessToken>('/auth/tokens', body),
+  revoke: (id: string) => del<{ id: string }>(`/auth/tokens/${id}`),
 };
 
 export interface PasskeyInfo {

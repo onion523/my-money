@@ -626,8 +626,8 @@ _Avoid_: 聊天指令 (chat command)、提示詞 (prompt)、快速指令 (quick 
 _Avoid_: 登入 API (login API)、認證後端 (auth backend)
 
 **Client (用戶端)**:
-代表使用者向 API 存取資料的應用程式。目前只有兩個 first-party public client：`web` 與 `ios`，兩者都沒有 client secret。
-_Avoid_: 裝置 (device)、前端 (frontend)
+代表使用者向 API 存取資料的應用程式。分為第一方公開用戶端（`web`、`ios`，`scope = full`，無 client secret）以及透過 CIMD（Client ID Metadata Documents，以 HTTPS URL 作為 `client_id`）識別之第三方 MCP 用戶端。
+_Avoid_: 裝置 (device)、前端 (frontend)、DCR 動態註冊 (Dynamic Client Registration)
 
 **Session (登入工作階段)**:
 某位使用者在某一個 client 實例（一支手機、一個瀏覽器）上的一次持續登入，也就是「已登入的裝置」清單裡的一列。可以單獨撤銷；連續閒置 30 天沒使用就失效，沒有絕對上限。
@@ -680,6 +680,18 @@ _Avoid_: 斷線登出 (logout on offline)、無條件清憑證 (unconditional au
 **Password Reset (忘記密碼／重設密碼)**:
 於授權伺服器登入頁提供之自助密碼重設流程，透過已綁定的 LINE／Telegram 記帳機器人發送 6 位數一次性驗證碼（OTP）作為身分證明，無須外部寄信服務。發送與驗證過程一律採中性提示以避免洩漏帳號存在與綁定狀態；重設成功後立即撤銷所有裝置之 Session 與 Legacy Token（保留 Passkey 憑證），並導回登入表單重新驗證登入。
 _Avoid_: Email 重設連結 (email reset link)、免驗證直接改密 (unverified password overwrite)、自動登入繞過 (auto-login bypass after reset)
+
+**Personal Access Token (個人存取權杖 / PAT，ADR-0050)**:
+使用者於 Web 設定頁手動建立、供無瀏覽器第三方工具（如 MuseBot）以靜態 `Authorization: Bearer` 連線公開 `/mcp` 端點之長效憑證。格式為 `mymoney_pat_<base62(32 bytes)><8碼CRC32>`，伺服器僅存 SHA-256 雜湊與末 4 碼，明文僅建立時顯示一次；到期日必填 1–90 天（預設 30 天）、閒置 90 天自動失效、每人同時有效上限 10 張；刪帳號時連帶刪除，修改密碼時可勾選一併撤銷全部 PAT。嚴格限定僅可呼叫 `/mcp`，不可呼叫 REST API。
+_Avoid_: 將 15 分鐘 OAuth Access Token 與 PAT 混稱為同一概念 (conflating short-lived OAuth Access Token with user-issued PAT)、明文儲存權杖於資料庫 (storing plaintext PAT in D1)、允許 PAT 呼叫 REST API (allowing PAT on REST endpoints)
+
+**MCP OAuth & CIMD Consent Flow (MCP OAuth 2.1 與 CIMD 授權同意流程，ADR-0050)**:
+延伸授權伺服器（ADR-0038）支援標準 MCP 用戶端（Claude、ChatGPT 等）：提供 RFC 9728 Protected Resource Metadata（`/.well-known/oauth-protected-resource`）、RFC 8707 `resource` 驗證（`aud = <origin>/mcp`）、RFC 9207 `iss` 回應、以及 **CIMD（Client ID Metadata Documents）** 動態辨識（不實作已廢棄之 DCR）。授權登入頁提供第三方授權同意步驟，依 client 請求列出細粒度 Scope（`read`、`transactions:write`、`transactions:delete`）供使用者調整並至少保留 `read`；授權交易逾時或已使用回傳 `410 OAUTH_REQUEST_GONE`；已授權之第三方應用程式列於 Web 設定頁「已連結的應用程式」並可隨時撤銷。
+_Avoid_: Dynamic Client Registration / DCR、第三方授權預設給 full 權限 (granting full scope to third-party MCP clients)
+
+**Public MCP Endpoint & Credential Isolation (公開 MCP 端點與憑證路由隔離，ADR-0050)**:
+以 Hono 原生無狀態 Streamable HTTP（JSON-RPC 2.0）實作之公開 `/mcp` 端點（Canonical Resource URL 為 `https://my-money-api.onion523.workers.dev/mcp`）。落實嚴格雙向憑證隔離：僅接受具明確 Scope 之 PAT 或 `aud = /mcp` 之 MCP OAuth Access Token（拒絕 web/ios 第一方 token）；MCP 工具內部轉呼叫既有 REST 處理邏輯，完全沿用個人／家庭角色權限與私帳脫敏防線。所有寫入／刪除操作記於獨立稽核表 `mcp_audit_logs`（標示 `pat:<id>` 或 `mcp:<sessionId>`），並實施憑證級別限流（每張憑證 60 次／分鐘，`ping` 快速回應且免計次）。
+_Avoid_: Token passthrough（允許 web/ios token 打 `/mcp` 或允許 MCP/PAT token 打 REST）、以共用 IP 限流誤殺 Anthropic 等平台請求 (IP-based rate limiting blocking shared AI platform IPs)、另寫平行查詢繞過私帳脫敏 (parallel DB queries bypassing privacy redaction)
 
 ---
 

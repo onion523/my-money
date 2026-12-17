@@ -4,7 +4,8 @@ import { etag, RETAINED_304_HEADERS } from 'hono/etag';
 import type { Env } from './types';
 import auth from './handlers/auth';
 import passkey from './handlers/passkey';
-import oauth, { buildOAuthMetadata } from './handlers/oauth';
+import oauth, { buildOAuthMetadata, buildProtectedResourceMetadata } from './handlers/oauth';
+import { createMcpRouter } from './handlers/mcp';
 import accounts from './handlers/accounts';
 import transactions from './handlers/transactions';
 import recurring from './handlers/recurring';
@@ -25,8 +26,8 @@ function resolveAllowOrigin(origin?: string | null): string {
 // CORS
 app.use('*', cors({
   origin: (origin) => resolveAllowOrigin(origin),
-  allowHeaders: ['Content-Type', 'Authorization', 'If-None-Match', 'DPoP'],
-  exposeHeaders: ['ETag', 'Date', 'WWW-Authenticate'],
+  allowHeaders: ['Content-Type', 'Authorization', 'If-None-Match', 'DPoP', 'Mcp-Session-Id', 'MCP-Protocol-Version'],
+  exposeHeaders: ['ETag', 'Date', 'WWW-Authenticate', 'Mcp-Session-Id'],
   allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
 }));
 
@@ -45,6 +46,9 @@ app.get('/health', (c) => c.json({ ok: true, ts: Date.now() }));
 
 // Routes
 app.get('/.well-known/oauth-authorization-server', (c) => c.json(buildOAuthMetadata(c.req.url)));
+app.get('/.well-known/oauth-protected-resource', (c) => c.json(buildProtectedResourceMetadata(c.req.url)));
+app.get('/.well-known/oauth-protected-resource/mcp', (c) => c.json(buildProtectedResourceMetadata(c.req.url)));
+app.route('/mcp', createMcpRouter(app));
 app.route('/oauth', oauth);
 app.route('/auth', auth);
 app.route('/auth', passkey);

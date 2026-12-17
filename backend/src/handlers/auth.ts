@@ -3,8 +3,10 @@ import { Env } from '../types';
 import { hashPasswordPBKDF2, verifyPassword, generateSalt, generateId, createJWT, authMiddleware } from '../middleware/jwt';
 import { handleHouseholdMemberDeparture } from './households';
 import { clearAuthFailures, ensureOAuthSchema, getClientIp, isRateLimited, recordAuthFailure, rehashPasswordIfNeeded } from './oauth';
+import accessTokens, { revokeAllUserAccessTokens } from './accessTokens';
 
 const auth = new Hono<{ Bindings: Env; Variables: { userId: string; userEmail: string; userName: string; sessionId?: string } }>();
+auth.route('/tokens', accessTokens);
 
 // POST /auth/register
 auth.post('/register', async (c) => {
@@ -76,7 +78,8 @@ auth.get('/sessions', authMiddleware, async (c) => {
   const now = Math.floor(Date.now() / 1000);
 
   const { results } = await c.env.DB.prepare(
-    `SELECT id, client_id, device_name, created_at, last_used_at, expires_at
+    `SELECT id, client_id, device_name, created_at, last_used_at, expires_at,
+            COALESCE(scope, 'full') as scope, client_name
      FROM sessions
      WHERE user_id = ? AND revoked_at IS NULL AND expires_at >= ?
      ORDER BY last_used_at DESC`
@@ -89,6 +92,8 @@ auth.get('/sessions', authMiddleware, async (c) => {
       created_at: number;
       last_used_at: number;
       expires_at: number;
+      scope: string;
+      client_name: string | null;
     }>();
 
   return c.json({
@@ -96,6 +101,9 @@ auth.get('/sessions', authMiddleware, async (c) => {
     data: results.map((s) => ({
       id: s.id,
       client_id: s.client_id,
+      client_name: s.client_name || null,
+      scope: s.scope || 'full',
+      is_third_party: s.client_id !== 'web' && s.client_id !== 'ios',
       device_name: s.device_name,
       created_at: s.created_at,
       last_used_at: s.last_used_at,
@@ -156,9 +164,10 @@ auth.post('/password', authMiddleware, async (c) => {
   const userEmail = c.get('userEmail').toLowerCase();
   const currentSid = c.get('sessionId');
 
-  const { current_password, new_password } = await c.req.json<{
+  const { current_password, new_password, revoke_access_tokens } = await c.req.json<{
     current_password?: string;
     new_password?: string;
+    revoke_access_tokens?: boolean;
   }>();
 
   if (!current_password || !new_password) {
@@ -209,7 +218,20 @@ auth.post('/password', authMiddleware, async (c) => {
         ).bind(now, userId),
   ]);
 
-  return c.json({ success: true, data: { message: '密碼已更新，其他裝置已登出' } });
+  let revokedTokensCount = 0;
+  if (revoke_access_tokens) {
+    revokedTokensCount = await revokeAllUserAccessTokens(c.env.DB, userId, now);
+  }
+
+  return c.json({
+    success: true,
+    data: {
+      message: revoke_access_tokens
+        ? `密碼已更新，其他裝置已登出，並已撤銷 ${revokedTokensCount} 張個人存取權杖`
+        : '密碼已更新，其他裝置已登出',
+      revoked_tokens_count: revokedTokensCount,
+    },
+  });
 });
 
 export default auth;

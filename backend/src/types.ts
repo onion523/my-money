@@ -154,6 +154,7 @@ export interface JWTPayload {
   sid?: string;
   client_id?: string;
   scope?: string;
+  aud?: string;
   cnf?: { jkt: string };
   iat: number;
   exp: number;

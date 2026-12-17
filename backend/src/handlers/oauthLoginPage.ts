@@ -236,6 +236,44 @@ button:disabled { opacity: 0.7; cursor: wait; }
 }
 .alt-btn:hover { border-color: var(--primary); background: var(--input-bg); }
 .alt-btn svg { width: 1.4em; height: 1.4em; flex: none; }
+.consent-box {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  margin-bottom: 14px;
+}
+.consent-title {
+  font-size: 0.8125rem;
+  font-weight: 700;
+  margin: 0 0 8px;
+}
+.consent-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  margin-bottom: 6px;
+  cursor: pointer;
+}
+.consent-item:last-child { margin-bottom: 0; }
+.consent-item input[type="checkbox"] {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+.consent-desc {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--muted);
+  font-weight: 400;
+}
+.err-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.72rem;
+  opacity: 0.8;
+  margin-top: 4px;
+}
 `;
 
 /** iOS 在 `GET /oauth/authorize` 帶來的外觀參數(#215)。 */
@@ -302,6 +340,22 @@ const MODE_BUTTONS: Record<OAuthLoginMode, { idle: string; busy: string }> = {
   reset: { idle: '重設密碼', busy: '重設中...' },
 };
 
+const SCOPE_META: Record<string, { label: string; desc: string; locked?: boolean }> = {
+  read: {
+    label: '讀取帳務資料（必選）',
+    desc: '查詢帳戶餘額、收支明細、分類統計、預算、週期收支與現金流預測',
+    locked: true,
+  },
+  'transactions:write': {
+    label: '新增與編輯收支明細',
+    desc: '允許此應用程式替你新增或修改收支紀錄',
+  },
+  'transactions:delete': {
+    label: '刪除收支明細',
+    desc: '允許此應用程式刪除收支紀錄（請謹慎授權）',
+  },
+};
+
 export function renderOAuthLoginPage(opts: {
   csrfToken: string;
   mode?: OAuthLoginMode;
@@ -313,6 +367,7 @@ export function renderOAuthLoginPage(opts: {
   switchUrlBase?: string;
   scriptNonce?: string;
   display?: LoginDisplay;
+  consent?: { clientName: string; requestedScopes: string[] };
 }): string {
   const display = opts.display ?? { fontScale: MIN_FONT_SCALE };
   const mode: OAuthLoginMode = opts.mode ?? 'login';
@@ -320,13 +375,18 @@ export function renderOAuthLoginPage(opts: {
   const isForgot = mode === 'forgot';
   const isReset = mode === 'reset';
   const isAuthTab = mode === 'login' || isRegister;
+  const isThirdParty = Boolean(opts.consent);
   const emailVal = escapeHtml(opts.email || '');
   const nameVal = escapeHtml(opts.name || '');
   const csrfVal = escapeHtml(opts.csrfToken);
-  const clientText = opts.clientLabel ? `正在登入 ${escapeHtml(opts.clientLabel)}` : '個人與家庭雙帳本';
+  const clientText = opts.consent
+    ? `授權「${escapeHtml(opts.consent.clientName)}」存取你的帳本`
+    : opts.clientLabel
+      ? `正在登入 ${escapeHtml(opts.clientLabel)}`
+      : '個人與家庭雙帳本';
 
   const tabsHtml =
-    opts.switchUrlBase && isAuthTab
+    !isThirdParty && opts.switchUrlBase && isAuthTab
       ? `<div class="tabs">
         <a class="tab${!isRegister ? ' active' : ''}" href="${escapeHtml(opts.switchUrlBase)}&mode=login">登入</a>
         <a class="tab${isRegister ? ' active' : ''}" href="${escapeHtml(opts.switchUrlBase)}&mode=register">註冊新帳號</a>
@@ -360,7 +420,33 @@ export function renderOAuthLoginPage(opts: {
     }
   }
 
-  const btnText = MODE_BUTTONS[mode];
+  const btnText = isThirdParty && mode === 'login'
+    ? { idle: '登入並同意授權', busy: '授權中...' }
+    : MODE_BUTTONS[mode];
+
+  const consentHtml =
+    opts.consent && mode === 'login'
+      ? `<div class="consent-box">
+          <p class="consent-title">授權範圍（可取消不需要的權限，至少保留讀取）</p>
+          ${opts.consent.requestedScopes
+            .map((sc) => {
+              const meta = SCOPE_META[sc];
+              if (!meta) return '';
+              if (meta.locked) {
+                return `<label class="consent-item">
+                  <input type="checkbox" checked disabled>
+                  <input type="hidden" name="granted_scope" value="${escapeHtml(sc)}">
+                  <span>${escapeHtml(meta.label)}<span class="consent-desc">${escapeHtml(meta.desc)}</span></span>
+                </label>`;
+              }
+              return `<label class="consent-item">
+                <input type="checkbox" name="granted_scope" value="${escapeHtml(sc)}" checked>
+                <span>${escapeHtml(meta.label)}<span class="consent-desc">${escapeHtml(meta.desc)}</span></span>
+              </label>`;
+            })
+            .join('')}
+        </div>`
+      : '';
 
   const displayInputs = Object.entries(loginDisplayParams(display))
     .map(([k, v]) => `<input type="hidden" name="${k}" value="${escapeHtml(v)}">`)
@@ -403,6 +489,7 @@ html { font-size: ${Math.round(display.fontScale * 100)}%; }</style>
       <input id="email" name="email" type="email" autocomplete="username" required value="${emailVal}" placeholder="you@example.com">
       ${otpField}
       ${passwordField}
+      ${consentHtml}
       <button type="submit">${btnText.idle}</button>
       ${biometricHtml}
     </form>
@@ -434,10 +521,11 @@ html { font-size: ${Math.round(display.fontScale * 100)}%; }</style>
 </html>`;
 }
 
-export function renderOAuthErrorPage(title: string, message: string, backUrl?: string): string {
+export function renderOAuthErrorPage(title: string, message: string, backUrl?: string, errorCode?: string): string {
   const actionHtml = backUrl
     ? `<a href="${escapeHtml(backUrl)}" style="display:block;text-align:center;padding:12px;border-radius:12px;background:var(--primary);color:#fff;text-decoration:none;font-weight:700;margin-top:12px;">返回 My Money 重新登入</a>`
-    : `<p class="hint">請回到原本的應用程式重新發起登入。</p>`;
+    : `<p class="hint">請回到原本的應用程式重新連結。</p>`;
+  const codeHtml = errorCode ? `<div class="err-code">錯誤代碼：${escapeHtml(errorCode)}</div>` : '';
   return `<!doctype html>
 <html lang="zh-Hant">
 <head>
@@ -455,7 +543,7 @@ export function renderOAuthErrorPage(title: string, message: string, backUrl?: s
         <p class="sub">授權請求無法完成</p>
       </div>
     </div>
-    <div class="err" role="alert">${escapeHtml(message)}</div>
+    <div class="err" role="alert">${escapeHtml(message)}${codeHtml}</div>
     ${actionHtml}
   </main>
 </body>
