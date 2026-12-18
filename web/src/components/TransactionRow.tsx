@@ -8,16 +8,32 @@ interface TransactionRowProps {
   tx: Transaction;
   showDate?: boolean;
   actions?: React.ReactNode;
+  onClick?: () => void;
 }
 
-export default function TransactionRow({ tx, showDate = false, actions }: TransactionRowProps) {
+export default function TransactionRow({ tx, showDate = false, actions, onClick }: TransactionRowProps) {
   const timeStr = formatTxTime(tx.created_at);
   const timePrefix = showDate
     ? `${formatDate(tx.date)}${timeStr ? ` ${timeStr}` : ''} · `
     : `${timeStr ? `${timeStr} · ` : ''}`;
 
+  const handleKeyDown = onClick
+    ? (e: React.KeyboardEvent<HTMLDivElement>) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onClick();
+        }
+      }
+    : undefined;
+
   return (
-    <div className="tx-item">
+    <div
+      className={`tx-item${onClick ? ' tx-item--clickable' : ''}`}
+      onClick={onClick}
+      role={onClick ? 'button' : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      onKeyDown={handleKeyDown}
+    >
       <div className={`tx-icon ${tx.type}`}>
         <CategoryIcon category={tx.category} size={18} />
       </div>
@@ -90,7 +106,15 @@ export default function TransactionRow({ tx, showDate = false, actions }: Transa
             </div>
           )}
         </div>
-        {actions && <div className="tx-actions">{actions}</div>}
+        {actions && (
+          <div
+            className="tx-actions"
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => e.stopPropagation()}
+          >
+            {actions}
+          </div>
+        )}
       </div>
     </div>
   );

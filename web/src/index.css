@@ -514,7 +514,14 @@ a { text-decoration: none; color: inherit; }
   padding: var(--space-sm) var(--space-md);
   border-radius: var(--radius-md);
   transition: background var(--transition-fast);
+  cursor: default;
+}
+.tx-item--clickable {
   cursor: pointer;
+}
+.tx-item--clickable:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
 }
 .transaction-item:hover,
 .tx-item:hover { background: var(--bg-surface-2); }

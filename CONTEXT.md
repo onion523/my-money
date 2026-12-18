@@ -23,6 +23,14 @@ _Avoid_: 僅記錄日期無時間 (date-only without time)、手動修改時分�
 總覽頁顯示最近 6 筆收支明細的區塊（原「最近交易記錄」），單筆格式與收支明細頁共用同一元件：第一行「分類 · 備註」與公私帳、已出帳／延至下期徽章，第二行「MM/DD HH:mm · 帳戶：名稱」與記帳人徽章；不含編輯／刪除。所有收支明細列表遇長備註或多徽章一律自動換行完整顯示，不得截斷為單行省略。
 _Avoid_: 最近交易記錄 (recent transaction records)、單行省略 (single-line ellipsis)
 
+**Transaction Row Click-to-Edit & Duplicate (收支卡片整張點擊編輯與複製收支)**:
+在「收支明細頁（`Transactions`）」中優化單筆收支操作體驗（總覽頁最近收支與帳戶當月明細彈窗維持純檢視不開啟編輯）：
+1. **整張卡片點擊編輯**：凡使用者具編輯權限（`canModifyTx`）之收支明細列（`TransactionRow`），整張卡片皆可直接點擊開啟編輯彈窗（hover 提供指標與柔和底色回饋）；因整張卡片即可點開編輯，右側操作區移除原本多餘之編輯鉛筆鈕，改保留「複製」與「刪除」按鈕（點擊操作按鈕阻擋事件冒泡不觸發編輯）。
+2. **複製收支（預填新增確認再送出）**：
+   - **雙入口與系統移轉排除**：於收支明細列右側操作區提供「複製（`Copy`）」按鈕，並於編輯收支彈窗底部提供「複製為新收支」按鈕；4 項系統配對移轉類別（`信用卡還款`、`內部轉帳`、`ATM提款`、`公帳代墊報銷`）一律不提供複製，防止產生孤立單邊流水。
+   - **預填規則**：點擊複製後切換至「新增收支」模式並預填原筆之收支類型、分類（鎖定不覆蓋）、金額、備註、公私帳歸屬，日期自動設為**今天（`today()`）**，`defer_to_next_statement` 重置為 `0`；帳戶部分若原帳戶仍存在、本人具存取權限且符合公私帳規則（非私帳誤綁家庭公用帳戶）則一併帶入，否則清空交由使用者手動挑選，確認無誤後按下送出建立新收支。
+_Avoid_: 點擊複製未經確認即直接寫入帳本造成重複記帳 (blind one-tap duplicate insertion without review)、允許複製系統配對移轉類別產生孤立單邊帳 (allowing duplication of paired system transfer categories)、點擊右側操作鈕時誤觸整張卡片開啟編輯彈窗 (event bubbling opening edit modal when clicking copy/delete buttons)
+
 **Transaction Running Balance Display (收支明細當下帳戶餘額顯示)**:
 在「收支明細頁（`Transactions`）」與「總覽頁最近收支明細（`Dashboard`）」共用之單筆明細列（`TransactionRow`）中，於右側交易金額正下方以類網銀存摺樣式揭示該筆完成後的當下帳戶餘額（`account_balance_after`）：
 1. **即時動態反推機制**：後端 `GET /transactions` 以各帳戶「目前實際餘額（`accounts.balance`）」為基準，沿該帳戶**完整未篩選時間軸**（`date DESC, created_at DESC, id DESC`）由新到舊動態反推每一筆完成後之當下餘額（`該筆完成後餘額 = 當前餘額 − 該筆之後所有較新收支之淨變動`）。補記過去日期、編輯／刪除舊帳或手動校準帳戶餘額時自動連貫重算，歷史舊明細亦完整有值，且在分類、關鍵字、日期區間篩選或無限捲動分頁下皆維持精準不受篩選失真。

@@ -13,12 +13,13 @@ import QuickPresetsManagerModal from '../components/QuickPresetsManagerModal'
 import { mergeRecurringPresetIntoForm, resetPresetSelectionOnTypeChange } from '../components/recurringPreset'
 import { applyQuickEntryPreset, buildQuickPresetPayloadFromForm } from '../components/quickEntryPreset'
 import { applySharedFlagChange, filterAccountsForSharedFlag, JOINT_ACCOUNT_PERSONAL_GUARD_MSG } from '../api/jointAccountGuard'
+import { buildDuplicateTransactionForm, canDuplicateTransaction } from '../components/transactionDuplicate'
 import {
   Plus,
   Filter,
   Download,
   Trash2,
-  Edit2,
+  Copy,
   Calendar,
   Search,
   ArrowUpDown,
@@ -303,6 +304,20 @@ export default function Transactions() {
       setForm(baseForm)
       setErrorMsg('')
     }
+    setShowModal(true)
+  }
+
+  // 複製既有收支為新收支（開啟新增表單並預填欄位，日期預設今天）
+  const handleOpenDuplicate = (tx: Transaction) => {
+    if (!canDuplicateTransaction(tx)) return
+    setEditingTx(null)
+    setSelectedRecurringId('')
+    setActivePresetId(null)
+    setSaveAsPreset(false)
+    setIsCategoryManuallyChanged(true)
+    setRecommendationHint(null)
+    setErrorMsg('')
+    setForm(buildDuplicateTransactionForm(tx, accounts, today()))
     setShowModal(true)
   }
 
@@ -665,33 +680,52 @@ export default function Transactions() {
 
                 {/* 當日明細列表 */}
                 <div className="tx-list">
-                  {dayTxs.map(tx => (
-                    <TransactionRow
-                      key={tx.id}
-                      tx={tx}
-                      showDate={false}
-                      actions={
-                        canModifyTx(tx) ? (
-                          <>
-                            <button
-                              className="btn btn-ghost btn-sm tx-action-btn"
-                              onClick={() => handleOpenEdit(tx)}
-                              title="編輯"
-                            >
-                              <Edit2 size={15} />
-                            </button>
-                            <button
-                              className="btn btn-ghost btn-sm tx-action-btn danger"
-                              onClick={() => handleDelete(tx.id)}
-                              title="刪除"
-                            >
-                              <Trash2 size={15} />
-                            </button>
-                          </>
-                        ) : null
-                      }
-                    />
-                  ))}
+                  {dayTxs.map(tx => {
+                    const editable = canModifyTx(tx)
+                    const duplicable = canDuplicateTransaction(tx)
+                    return (
+                      <TransactionRow
+                        key={tx.id}
+                        tx={tx}
+                        showDate={false}
+                        onClick={editable ? () => handleOpenEdit(tx) : undefined}
+                        actions={
+                          duplicable || editable ? (
+                            <>
+                              {duplicable && (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm tx-action-btn"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    handleOpenDuplicate(tx)
+                                  }}
+                                  title="複製為新收支"
+                                  aria-label="複製為新收支"
+                                >
+                                  <Copy size={15} />
+                                </button>
+                              )}
+                              {editable && (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm tx-action-btn danger"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    handleDelete(tx.id)
+                                  }}
+                                  title="刪除"
+                                  aria-label="刪除"
+                                >
+                                  <Trash2 size={15} />
+                                </button>
+                              )}
+                            </>
+                          ) : null
+                        }
+                      />
+                    )
+                  })}
                 </div>
               </div>
             )
@@ -1063,14 +1097,27 @@ export default function Transactions() {
               </label>
             )}
 
-            <button
-              type="submit"
-              className="btn btn-primary btn-full btn-lg"
-              disabled={submitting}
-              style={{ marginTop: 4 }}
-            >
-              {submitting ? '儲存中...' : (editingTx ? '儲存修改' : '確認新增')}
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 4 }}>
+              {editingTx && canDuplicateTransaction(editingTx) && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-lg"
+                  disabled={submitting}
+                  onClick={() => handleOpenDuplicate(editingTx)}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}
+                >
+                  <Copy size={16} />
+                  <span>複製為新收支</span>
+                </button>
+              )}
+              <button
+                type="submit"
+                className="btn btn-primary btn-full btn-lg"
+                disabled={submitting}
+              >
+                {submitting ? '儲存中...' : (editingTx ? '儲存修改' : '確認新增')}
+              </button>
+            </div>
           </form>
         </Modal>
       )
