@@ -5,6 +5,7 @@ import { accountsApi, Account, BalanceSummary, householdApi } from '../api/clien
 import { useStore } from '../store/useStore'
 import { formatCurrency, ACCOUNT_COLORS, today } from '../components/utils'
 import Modal from '../components/Modal'
+import AccountStatementModal from '../components/AccountStatementModal'
 import ScopeTabBar from '../components/ScopeTabBar'
 import FormulaTooltip from '../components/FormulaTooltip'
 import {
@@ -35,6 +36,7 @@ import {
   PieChart,
   Landmark,
   Clock,
+  FileText,
 } from 'lucide-react'
 import { CategoryIcon } from '../components/icons'
 
@@ -43,6 +45,7 @@ export default function Accounts() {
   const [accounts, setAccounts] = useState<Account[]>([])
   const [balance, setBalance] = useState<BalanceSummary | null>(null)
   const [myRole, setMyRole] = useState<'admin' | 'member' | null>(null)
+  const [statementAccount, setStatementAccount] = useState<Account | null>(null)
   const [totalPendingAdvances, setTotalPendingAdvances] = useState(0)
   const [loading, setLoading] = useState(true)
   const [scope, setScope] = useState<'all' | 'household' | 'personal'>('all')
@@ -821,14 +824,26 @@ export default function Accounts() {
                       </span>
                     )}
                   </div>
-                  <button
-                    className="btn btn-sm btn-secondary"
-                    title="從銀行 ATM 領錢至此現金錢包"
-                    onClick={() => handleOpenTransfer(undefined, cash.id)}
-                  >
-                    <ArrowDownRight size={14} style={{ marginRight: 2 }} />
-                    ATM 提款
-                  </button>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-secondary"
+                      title="檢視此現金錢包當月收支明細"
+                      onClick={() => setStatementAccount(cash)}
+                    >
+                      <FileText size={14} style={{ marginRight: 2 }} />
+                      當月明細
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-secondary"
+                      title="從銀行 ATM 領錢至此現金錢包"
+                      onClick={() => handleOpenTransfer(undefined, cash.id)}
+                    >
+                      <ArrowDownRight size={14} style={{ marginRight: 2 }} />
+                      ATM 提款
+                    </button>
+                  </div>
                 </div>
               </div>
             ))}
@@ -986,6 +1001,15 @@ export default function Accounts() {
                                     type="button"
                                     className="btn btn-xs btn-secondary"
                                     style={{ padding: '1px 6px', fontSize: '0.7rem' }}
+                                    title="檢視此預留金子帳戶當月明細"
+                                    onClick={() => setStatementAccount(sub)}
+                                  >
+                                    明細
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-xs btn-secondary"
+                                    style={{ padding: '1px 6px', fontSize: '0.7rem' }}
                                     title="從主帳戶撥款至此預留金子帳戶"
                                     onClick={() => handleOpenTransfer(acc.id, sub.id)}
                                   >
@@ -1134,14 +1158,26 @@ export default function Accounts() {
                         </span>
                       )}
                     </div>
-                    <button
-                      className="btn btn-sm btn-secondary"
-                      title="以此銀行轉帳或提款"
-                      onClick={() => handleOpenTransfer(acc.id, undefined)}
-                    >
-                      <ArrowRightLeft size={14} style={{ marginRight: 2 }} />
-                      轉帳 / 提款
-                    </button>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-secondary"
+                        title="檢視此銀行存款帳戶當月收支明細"
+                        onClick={() => setStatementAccount(acc)}
+                      >
+                        <FileText size={14} style={{ marginRight: 2 }} />
+                        當月明細
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-secondary"
+                        title="以此銀行轉帳或提款"
+                        onClick={() => handleOpenTransfer(acc.id, undefined)}
+                      >
+                        <ArrowRightLeft size={14} style={{ marginRight: 2 }} />
+                        轉帳 / 提款
+                      </button>
+                    </div>
                   </div>
                 </div>
               )
@@ -2921,6 +2957,13 @@ export default function Accounts() {
             </div>
           )}
         </Modal>
+      )}
+      {/* 帳戶當月明細彈窗 (Cash Wallet & Bank Account / Reserve Sub-Account) */}
+      {statementAccount && (
+        <AccountStatementModal
+          account={statementAccount}
+          onClose={() => setStatementAccount(null)}
+        />
       )}
     </div>
   )

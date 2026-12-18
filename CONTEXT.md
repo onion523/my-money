@@ -68,6 +68,12 @@ _Avoid_: 現金帳戶 (cash account)、活存帳戶 (deposit account)
    - 當前視角（全部／公帳／私帳）下所有標記為 `is_reserve = 1` 之預留金帳戶（含預留金子帳戶與獨立預留銀行帳戶）餘額加總，即為目前實際已留存之**「預留金總數（`actual_reserve_balance`）」**。
 _Avoid_: 主帳戶與預留金混在同一個數字看不出各自多少 (mixing main and reserve balances without breakdown)、建了子帳戶卻在母帳戶看不到整戶加總金額導致與網銀總額對不上 (failing to show combined total on parent bank card)
 
+**Account Monthly Statement Modal (帳戶當月明細彈窗)**:
+於「帳戶管理 (`Accounts.tsx`)」頁面之**現金錢包 (`cash`)**、**銀行存款帳戶 (`bank`)**卡片底部操作列提供「當月明細」按鈕，並於主銀行下掛載之**預留金子帳戶**列提供小型「明細」按鈕（信用卡帳戶已有校準與出帳作業預覽彈窗，不重複設置）：
+1. **就地彈窗檢視與月份切換**：點擊後於當前頁面開啟「帳戶當月明細彈窗」，預設顯示當月（`YYYY-MM`），並提供上個月／下個月快速切換；頂部揭示該帳戶目前餘額與所選月份之總收入、總支出、淨變動及總筆數。
+2. **共用明細列與獨立對帳邊界**：明細清單復用 `TransactionRow`（按日期與時間由新到舊排列，完整呈現分類圖示、備註、`MM/DD HH:mm`、公私帳徽章與每筆完成後之「當下帳戶餘額 `account_balance_after`」），採純檢視模式（不疊加編輯／刪除），底部附「前往收支明細頁」快捷連結。主銀行與預留金子帳戶各自獨立顯示自身明細，確保每筆當下帳戶餘額 100% 連貫精準。
+_Avoid_: 跳離帳戶頁才看得到單一帳戶明細 (forcing full page navigation just to inspect a single account's monthly statement)、將主銀行與預留金子帳戶明細混列導致當下餘額跳動無法對帳 (mixing parent bank and reserve sub-account rows causing discontinuous running balances)
+
 **Credit Card (信用卡帳戶)**:
 發卡機構授予循環信用額度之負債帳戶。
 _Avoid_: 負債帳戶 (debt account)、卡片 (card)
