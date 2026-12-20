@@ -1,5 +1,6 @@
 import { Skeleton, TransactionsSkeleton } from '../components/Skeleton'
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { txApi, accountsApi, exportApi, householdApi, recurringApi, quickPresetsApi, Transaction, Account, TransactionRangeSummary, RecurringItem, QuickEntryPreset } from '../api/client'
 import { useStore } from '../store/useStore'
 import { formatCurrency, formatDate, today, thisMonth, CATEGORIES, buildHistoryMemo, recommendCategory, compareTransactionsNewestFirst } from '../components/utils'
@@ -14,6 +15,7 @@ import { mergeRecurringPresetIntoForm, resetPresetSelectionOnTypeChange } from '
 import { applyQuickEntryPreset, buildQuickPresetPayloadFromForm } from '../components/quickEntryPreset'
 import { applySharedFlagChange, filterAccountsForSharedFlag, JOINT_ACCOUNT_PERSONAL_GUARD_MSG } from '../api/jointAccountGuard'
 import { buildDuplicateTransactionForm, canDuplicateTransaction } from '../components/transactionDuplicate'
+import { parseTransactionsFilterParams } from '../components/statementCycle'
 import {
   Plus,
   Filter,
@@ -38,6 +40,8 @@ const PAGE_SIZE = 50
 
 export default function Transactions() {
   const { user } = useStore()
+  const [searchParams] = useSearchParams()
+  const initialUrlFilters = useMemo(() => parseTransactionsFilterParams(searchParams), [])
   const [transactions, setTransactions] = useState<Transaction[]>([])
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [summary, setSummary] = useState<TransactionRangeSummary | null>(null)
@@ -62,11 +66,11 @@ export default function Transactions() {
 
   // 篩選狀態
   const [categoryFilter, setCategoryFilter] = useState('全部')
-  const [accountFilter, setAccountFilter] = useState('all')
+  const [accountFilter, setAccountFilter] = useState(initialUrlFilters.account_id ?? 'all')
   const [typeFilter, setTypeFilter] = useState<'all' | 'income' | 'expense'>('all')
   const [scopeFilter, setScopeFilter] = useState<'all' | 'household' | 'personal'>('all')
-  const [startDate, setStartDate] = useState(`${thisMonth()}-01`)
-  const [endDate, setEndDate] = useState(today())
+  const [startDate, setStartDate] = useState(initialUrlFilters.from ?? `${thisMonth()}-01`)
+  const [endDate, setEndDate] = useState(initialUrlFilters.to ?? today())
   const [keyword, setKeyword] = useState('')
   const [debouncedKeyword, setDebouncedKeyword] = useState('')
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false)
@@ -117,6 +121,7 @@ export default function Transactions() {
   }, [accounts, scopeFilter, user])
 
   useEffect(() => {
+    if (!hasLoadedContextRef.current) return
     if (accountFilter !== 'all') {
       const stillExists = scopedAccounts.some(a => a.id === accountFilter)
       if (!stillExists) {

@@ -1312,27 +1312,38 @@ export default function Accounts() {
                           <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
                             {isMasked ? '未出帳公帳代墊' : '未出帳（累計消費）'}
                           </span>
-                          {canOperateCard(card) && (
-                            <div className="flex gap-xs" style={{ flexWrap: 'wrap' }}>
-                              <button
-                                id={`btn-reconcile-${card.id}`}
-                                className="btn btn-xs btn-secondary cc-sub-action-btn"
-                                title="檢視未出帳收支明細並校準未出帳金額"
-                                onClick={() => handleOpenReconcile(card)}
-                              >
-                                <RefreshCw size={12} /> 校準
-                              </button>
-                              {(card.statement_day || unbilled > 0 || billed > 0) && (
+                          <div className="flex gap-xs" style={{ flexWrap: 'wrap' }}>
+                            <button
+                              id={`btn-cycle-statement-${card.id}`}
+                              type="button"
+                              className="btn btn-xs btn-secondary cc-sub-action-btn"
+                              title="檢視此信用卡結帳週期收支明細"
+                              onClick={() => setStatementAccount(card)}
+                            >
+                              <FileText size={12} /> 本期明細
+                            </button>
+                            {canOperateCard(card) && (
+                              <>
                                 <button
+                                  id={`btn-reconcile-${card.id}`}
                                   className="btn btn-xs btn-secondary cc-sub-action-btn"
-                                  title="結帳日出帳作業與週期明細檢視"
-                                  onClick={() => handleOpenRollover(card)}
+                                  title="檢視未出帳收支明細並校準未出帳金額"
+                                  onClick={() => handleOpenReconcile(card)}
                                 >
-                                  出帳作業
+                                  <RefreshCw size={12} /> 校準
                                 </button>
-                              )}
-                            </div>
-                          )}
+                                {(card.statement_day || unbilled > 0 || billed > 0) && (
+                                  <button
+                                    className="btn btn-xs btn-secondary cc-sub-action-btn"
+                                    title="結帳日出帳作業與週期明細檢視"
+                                    onClick={() => handleOpenRollover(card)}
+                                  >
+                                    出帳作業
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
                         </div>
                         <div style={{ fontWeight: 600, color: isMasked ? 'var(--color-primary)' : 'inherit' }}>
                           {isMasked ? formatCurrency(unbilledShared) : formatCurrency(unbilled)}
@@ -2958,11 +2969,12 @@ export default function Accounts() {
           )}
         </Modal>
       )}
-      {/* 帳戶當月明細彈窗 (Cash Wallet & Bank Account / Reserve Sub-Account) */}
+      {/* 帳戶當月明細／信用卡結帳週期明細彈窗 */}
       {statementAccount && (
         <AccountStatementModal
           account={statementAccount}
           onClose={() => setStatementAccount(null)}
+          onEditAccount={canModifyAccount(statementAccount) ? handleOpenEdit : undefined}
         />
       )}
     </div>

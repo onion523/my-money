@@ -1,6 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertCircle, ChevronLeft, ChevronRight, ExternalLink, FileText, Home, Lock } from 'lucide-react';
+import {
+  AlertCircle,
+  Calendar,
+  ChevronLeft,
+  ChevronRight,
+  ExternalLink,
+  FileText,
+  Home,
+  Lock,
+  Settings,
+} from 'lucide-react';
 import {
   txApi,
   type Account,
@@ -10,6 +20,11 @@ import {
 import Modal from './Modal';
 import TransactionRow from './TransactionRow';
 import { formatCurrency, thisMonth } from './utils';
+import {
+  buildTransactionsFilterUrl,
+  getCycleRange,
+  summarizeCardCycle,
+} from './statementCycle';
 
 export function shiftMonth(ym: string, delta: number): string {
   const [yStr, mStr] = ym.split('-');
@@ -39,45 +54,99 @@ function formatMonthTitle(ym: string): string {
 interface AccountStatementModalProps {
   account: Account;
   onClose: () => void;
+  onEditAccount?: (account: Account) => void;
 }
 
-export default function AccountStatementModal({ account, onClose }: AccountStatementModalProps) {
+const MAX_CYCLE_PAGES = 20;
+
+export default function AccountStatementModal({
+  account,
+  onClose,
+  onEditAccount,
+}: AccountStatementModalProps) {
+  const isCreditCard = account.type === 'credit_card';
+  const isMasked = Boolean(account.is_masked);
+
   const currentYm = thisMonth();
   const [month, setMonth] = useState(currentYm);
+  const [cycleOffset, setCycleOffset] = useState(0);
+
   const [items, setItems] = useState<Transaction[]>([]);
   const [summary, setSummary] = useState<TransactionRangeSummary | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
+  const requestIdRef = useRef(0);
 
-  const loadMonth = async (targetYm: string) => {
+  const cycleRange = useMemo(
+    () => (isCreditCard ? getCycleRange(account.statement_day, cycleOffset) : null),
+    [isCreditCard, account.statement_day, cycleOffset],
+  );
+
+  const activeDateRange = useMemo(() => {
+    if (isCreditCard && cycleRange) {
+      return { from: cycleRange.from, to: cycleRange.to };
+    }
+    return getMonthDateRange(month);
+  }, [isCreditCard, cycleRange, month]);
+
+  const loadData = async () => {
+    const reqId = ++requestIdRef.current;
     setLoading(true);
     setError('');
-    const { from, to } = getMonthDateRange(targetYm);
+    const { from, to } = activeDateRange;
+
     try {
-      const [pageRes, sumRes] = await Promise.all([
-        txApi.listPage({ scope: 'all', account_id: account.id, from, to, limit: '100' }),
-        txApi.summaryRange({ scope: 'all', account_id: account.id, from, to }),
-      ]);
-      setItems(pageRes.data || []);
-      setNextCursor(pageRes.nextCursor ?? null);
-      setSummary(sumRes);
+      if (isCreditCard) {
+        // 信用卡週期明細需載入整期所有分頁，確保刷卡／刷退／還款摘要 100% 精準
+        const collected: Transaction[] = [];
+        let cursor: string | null = null;
+        for (let page = 0; page < MAX_CYCLE_PAGES; page += 1) {
+          const pageRes = await txApi.listPage({
+            scope: 'all',
+            account_id: account.id,
+            from,
+            to,
+            limit: '200',
+            ...(cursor ? { cursor } : {}),
+          });
+          if (reqId !== requestIdRef.current) return;
+          collected.push(...(pageRes.data || []));
+          cursor = pageRes.nextCursor ?? null;
+          if (!cursor) break;
+        }
+        setItems(collected);
+        setNextCursor(cursor);
+        setSummary(null);
+      } else {
+        const [pageRes, sumRes] = await Promise.all([
+          txApi.listPage({ scope: 'all', account_id: account.id, from, to, limit: '100' }),
+          txApi.summaryRange({ scope: 'all', account_id: account.id, from, to }),
+        ]);
+        if (reqId !== requestIdRef.current) return;
+        setItems(pageRes.data || []);
+        setNextCursor(pageRes.nextCursor ?? null);
+        setSummary(sumRes);
+      }
     } catch (err: any) {
+      if (reqId !== requestIdRef.current) return;
       setError(err?.message || '無法載入帳戶收支明細');
     } finally {
-      setLoading(false);
+      if (reqId === requestIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    loadMonth(month);
-  }, [account.id, month]);
+    loadData();
+  }, [account.id, isCreditCard, activeDateRange.from, activeDateRange.to]);
 
   const handleLoadMore = async () => {
     if (!nextCursor || loadingMore) return;
     setLoadingMore(true);
-    const { from, to } = getMonthDateRange(month);
+    const { from, to } = activeDateRange;
     try {
       const pageRes = await txApi.listPage({
         scope: 'all',
@@ -101,10 +170,23 @@ export default function AccountStatementModal({ account, onClose }: AccountState
   const net = totalIncome - totalExpense;
   const totalCount = summary?.count ?? items.length;
 
+  const cardSummary = useMemo(
+    () => (isCreditCard ? summarizeCardCycle(items) : null),
+    [isCreditCard, items],
+  );
+
+  const modalTitle = isCreditCard
+    ? `${account.name} · 結帳週期明細${isMasked ? '（僅顯示公帳代墊）' : ''}`
+    : `${account.name} · 月度明細`;
+
+  const periodTitleText = cycleRange
+    ? `${cycleRange.from} ～ ${cycleRange.to}${cycleRange.isCurrent ? '（本期）' : ''}`
+    : formatMonthTitle(month);
+
   return (
-    <Modal title={`${account.name} · 月度明細`} onClose={onClose}>
+    <Modal title={modalTitle} onClose={onClose}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        {/* 帳戶目前餘額與歸屬 */}
+        {/* 帳戶歸屬與目前餘額／狀態 */}
         <div
           style={{
             display: 'flex',
@@ -129,83 +211,246 @@ export default function AccountStatementModal({ account, onClose }: AccountState
               </span>
             )}
             <span className="text-xs text-muted">
-              {account.type === 'cash' ? '現金錢包' : account.is_reserve === 1 ? '預留金帳戶' : '銀行存款帳戶'}
+              {isCreditCard
+                ? account.statement_day
+                  ? `每月 ${account.statement_day} 日結帳`
+                  : '信用卡帳戶'
+                : account.type === 'cash'
+                  ? '現金錢包'
+                  : account.is_reserve === 1
+                    ? '預留金帳戶'
+                    : '銀行存款帳戶'}
             </span>
           </div>
-          <div style={{ fontSize: '0.92rem', fontWeight: 700, color: 'var(--text-primary)' }}>
-            目前餘額：{formatCurrency(account.balance)}
-          </div>
+          {isCreditCard ? (
+            isMasked ? (
+              <span
+                className="text-xs"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  color: 'var(--color-primary)',
+                  fontWeight: 600,
+                }}
+              >
+                <Lock size={12} />
+                <span>僅顯示公帳代墊</span>
+              </span>
+            ) : (
+              <div style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--text-secondary)' }}>
+                已出帳 <strong style={{ color: 'var(--text-primary)' }}>{formatCurrency(account.balance)}</strong>
+                <span style={{ opacity: 0.45, margin: '0 6px' }}>·</span>
+                未出帳 <strong style={{ color: 'var(--text-primary)' }}>{formatCurrency(account.unbilled || 0)}</strong>
+              </div>
+            )
+          ) : (
+            <div style={{ fontSize: '0.92rem', fontWeight: 700, color: 'var(--text-primary)' }}>
+              目前餘額：{formatCurrency(account.balance)}
+            </div>
+          )}
         </div>
 
-        {/* 月份切換列 */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 8,
-          }}
-        >
-          <button
-            type="button"
-            className="btn btn-sm btn-secondary"
-            aria-label="上個月"
-            onClick={() => setMonth((m) => shiftMonth(m, -1))}
+        {/* 未設定結帳日退回自然月提示 */}
+        {isCreditCard && cycleRange?.isCalendarFallback && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 8,
+              padding: '8px 12px',
+              borderRadius: 8,
+              background: 'rgba(245, 158, 11, 0.1)',
+              border: '1px solid rgba(245, 158, 11, 0.35)',
+              color: 'var(--color-amber-text)',
+              fontSize: '0.82rem',
+            }}
           >
-            <ChevronLeft size={15} />
-            <span>上個月</span>
-          </button>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <strong style={{ fontSize: '0.95rem' }}>{formatMonthTitle(month)}</strong>
-            {month !== currentYm && (
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <Calendar size={14} />
+              <span>未設定結帳日，以自然月顯示</span>
+            </span>
+            {!isMasked && onEditAccount && (
               <button
                 type="button"
-                className="btn btn-xs btn-ghost"
-                style={{ fontSize: '0.72rem', padding: '2px 7px' }}
-                onClick={() => setMonth(currentYm)}
+                className="btn btn-xs btn-secondary"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                onClick={() => {
+                  onClose();
+                  onEditAccount(account);
+                }}
               >
-                回本月
+                <Settings size={12} />
+                <span>設定結帳日</span>
               </button>
             )}
           </div>
-          <button
-            type="button"
-            className="btn btn-sm btn-secondary"
-            aria-label="下個月"
-            onClick={() => setMonth((m) => shiftMonth(m, 1))}
-          >
-            <span>下個月</span>
-            <ChevronRight size={15} />
-          </button>
-        </div>
+        )}
 
-        {/* 當月收支小計 */}
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-            gap: 8,
-          }}
-        >
-          <div style={{ padding: '8px 10px', borderRadius: 10, background: 'var(--bg-surface-2)', border: '1px solid var(--border-color)' }}>
-            <div className="text-xs text-muted">總收入</div>
-            <div style={{ fontWeight: 700, fontSize: '0.92rem', color: 'var(--color-success)', marginTop: 2 }}>
-              +{formatCurrency(totalIncome)}
+        {/* 週期／月份切換列 */}
+        {isCreditCard && cycleRange ? (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              flexWrap: 'wrap',
+            }}
+          >
+            <button
+              type="button"
+              className="btn btn-sm btn-secondary"
+              aria-label="上一期"
+              onClick={() => setCycleOffset((o) => o - 1)}
+            >
+              <ChevronLeft size={15} />
+              <span>上一期</span>
+            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+              <strong style={{ fontSize: '0.9rem' }}>{periodTitleText}</strong>
+              {!cycleRange.isCurrent && (
+                <button
+                  type="button"
+                  className="btn btn-xs btn-ghost"
+                  style={{ fontSize: '0.72rem', padding: '2px 7px' }}
+                  onClick={() => setCycleOffset(0)}
+                >
+                  回到本期
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm btn-secondary"
+              aria-label="下一期"
+              disabled={cycleRange.isCurrent}
+              onClick={() => setCycleOffset((o) => Math.min(0, o + 1))}
+            >
+              <span>下一期</span>
+              <ChevronRight size={15} />
+            </button>
+          </div>
+        ) : (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+            }}
+          >
+            <button
+              type="button"
+              className="btn btn-sm btn-secondary"
+              aria-label="上個月"
+              onClick={() => setMonth((m) => shiftMonth(m, -1))}
+            >
+              <ChevronLeft size={15} />
+              <span>上個月</span>
+            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <strong style={{ fontSize: '0.95rem' }}>{formatMonthTitle(month)}</strong>
+              {month !== currentYm && (
+                <button
+                  type="button"
+                  className="btn btn-xs btn-ghost"
+                  style={{ fontSize: '0.72rem', padding: '2px 7px' }}
+                  onClick={() => setMonth(currentYm)}
+                >
+                  回本月
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm btn-secondary"
+              aria-label="下個月"
+              onClick={() => setMonth((m) => shiftMonth(m, 1))}
+            >
+              <span>下個月</span>
+              <ChevronRight size={15} />
+            </button>
+          </div>
+        )}
+
+        {/* 摘要指標 */}
+        {isCreditCard && cardSummary ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                gap: 8,
+              }}
+            >
+              <div style={{ padding: '8px 10px', borderRadius: 10, background: 'var(--bg-surface-2)', border: '1px solid var(--border-color)' }}>
+                <div className="text-xs text-muted">刷卡金額（{cardSummary.spendCount} 筆）</div>
+                <div style={{ fontWeight: 700, fontSize: '0.92rem', color: 'var(--color-danger)', marginTop: 2 }}>
+                  {formatCurrency(cardSummary.spend)}
+                </div>
+              </div>
+              <div style={{ padding: '8px 10px', borderRadius: 10, background: 'var(--bg-surface-2)', border: '1px solid var(--border-color)' }}>
+                <div className="text-xs text-muted">刷退折抵（{cardSummary.refundCount} 筆）</div>
+                <div style={{ fontWeight: 700, fontSize: '0.92rem', color: 'var(--color-success)', marginTop: 2 }}>
+                  -{formatCurrency(cardSummary.refund)}
+                </div>
+              </div>
+              <div style={{ padding: '8px 10px', borderRadius: 10, background: 'var(--bg-surface-2)', border: '1px solid var(--border-color)' }}>
+                <div className="text-xs text-muted">週期淨消費</div>
+                <div style={{ fontWeight: 700, fontSize: '0.92rem', color: 'var(--text-primary)', marginTop: 2 }}>
+                  {formatCurrency(cardSummary.net)}
+                </div>
+              </div>
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '6px 10px',
+                borderRadius: 8,
+                background: 'var(--bg-surface-2)',
+                border: '1px solid var(--border-color)',
+                fontSize: '0.8rem',
+              }}
+            >
+              <span className="text-muted">本期還款（不計入週期淨消費）</span>
+              <span style={{ fontWeight: 600, color: 'var(--color-success)' }}>
+                {formatCurrency(cardSummary.repayment)}（{cardSummary.repaymentCount} 筆）
+              </span>
             </div>
           </div>
-          <div style={{ padding: '8px 10px', borderRadius: 10, background: 'var(--bg-surface-2)', border: '1px solid var(--border-color)' }}>
-            <div className="text-xs text-muted">總支出</div>
-            <div style={{ fontWeight: 700, fontSize: '0.92rem', color: 'var(--color-danger)', marginTop: 2 }}>
-              -{formatCurrency(totalExpense)}
+        ) : (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+              gap: 8,
+            }}
+          >
+            <div style={{ padding: '8px 10px', borderRadius: 10, background: 'var(--bg-surface-2)', border: '1px solid var(--border-color)' }}>
+              <div className="text-xs text-muted">總收入</div>
+              <div style={{ fontWeight: 700, fontSize: '0.92rem', color: 'var(--color-success)', marginTop: 2 }}>
+                +{formatCurrency(totalIncome)}
+              </div>
+            </div>
+            <div style={{ padding: '8px 10px', borderRadius: 10, background: 'var(--bg-surface-2)', border: '1px solid var(--border-color)' }}>
+              <div className="text-xs text-muted">總支出</div>
+              <div style={{ fontWeight: 700, fontSize: '0.92rem', color: 'var(--color-danger)', marginTop: 2 }}>
+                -{formatCurrency(totalExpense)}
+              </div>
+            </div>
+            <div style={{ padding: '8px 10px', borderRadius: 10, background: 'var(--bg-surface-2)', border: '1px solid var(--border-color)' }}>
+              <div className="text-xs text-muted">淨變動（{totalCount} 筆）</div>
+              <div style={{ fontWeight: 700, fontSize: '0.92rem', color: net >= 0 ? 'var(--color-success)' : 'var(--color-danger)', marginTop: 2 }}>
+                {net >= 0 ? '+' : ''}{formatCurrency(net)}
+              </div>
             </div>
           </div>
-          <div style={{ padding: '8px 10px', borderRadius: 10, background: 'var(--bg-surface-2)', border: '1px solid var(--border-color)' }}>
-            <div className="text-xs text-muted">淨變動（{totalCount} 筆）</div>
-            <div style={{ fontWeight: 700, fontSize: '0.92rem', color: net >= 0 ? 'var(--color-success)' : 'var(--color-danger)', marginTop: 2 }}>
-              {net >= 0 ? '+' : ''}{formatCurrency(net)}
-            </div>
-          </div>
-        </div>
+        )}
 
         {/* 錯誤提示 */}
         {error && (
@@ -227,7 +472,7 @@ export default function AccountStatementModal({ account, onClose }: AccountState
               <AlertCircle size={15} />
               <span>{error}</span>
             </span>
-            <button type="button" className="btn btn-xs btn-secondary" onClick={() => loadMonth(month)}>
+            <button type="button" className="btn btn-xs btn-secondary" onClick={loadData}>
               重試
             </button>
           </div>
@@ -250,7 +495,7 @@ export default function AccountStatementModal({ account, onClose }: AccountState
           ) : items.length === 0 ? (
             <div className="text-sm text-muted" style={{ textAlign: 'center', padding: '32px 12px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
               <FileText size={28} style={{ opacity: 0.45 }} />
-              <span>{formatMonthTitle(month)} 尚無收支明細</span>
+              <span>{periodTitleText} 尚無收支明細</span>
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column' }}>
@@ -276,7 +521,11 @@ export default function AccountStatementModal({ account, onClose }: AccountState
         {/* 底部操作列 */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
           <Link
-            to="/transactions"
+            to={buildTransactionsFilterUrl({
+              account_id: account.id,
+              from: activeDateRange.from,
+              to: activeDateRange.to,
+            })}
             onClick={onClose}
             className="btn btn-sm btn-ghost"
             style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}

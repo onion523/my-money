@@ -77,10 +77,25 @@ _Avoid_: 現金帳戶 (cash account)、活存帳戶 (deposit account)
 _Avoid_: 主帳戶與預留金混在同一個數字看不出各自多少 (mixing main and reserve balances without breakdown)、建了子帳戶卻在母帳戶看不到整戶加總金額導致與網銀總額對不上 (failing to show combined total on parent bank card)
 
 **Account Monthly Statement Modal (帳戶當月明細彈窗)**:
-於「帳戶管理 (`Accounts.tsx`)」頁面之**現金錢包 (`cash`)**、**銀行存款帳戶 (`bank`)**卡片底部操作列提供「當月明細」按鈕，並於主銀行下掛載之**預留金子帳戶**列提供小型「明細」按鈕（信用卡帳戶已有校準與出帳作業預覽彈窗，不重複設置）：
+於「帳戶管理 (`Accounts.tsx`)」頁面之**現金錢包 (`cash`)**、**銀行存款帳戶 (`bank`)**卡片底部操作列提供「當月明細」按鈕，並於主銀行下掛載之**預留金子帳戶**列提供小型「明細」按鈕（信用卡帳戶改以「信用卡結帳週期明細彈窗」之「本期明細」按鈕提供，見下條）：
 1. **就地彈窗檢視與月份切換**：點擊後於當前頁面開啟「帳戶當月明細彈窗」，預設顯示當月（`YYYY-MM`），並提供上個月／下個月快速切換；頂部揭示該帳戶目前餘額與所選月份之總收入、總支出、淨變動及總筆數。
-2. **共用明細列與獨立對帳邊界**：明細清單復用 `TransactionRow`（按日期與時間由新到舊排列，完整呈現分類圖示、備註、`MM/DD HH:mm`、公私帳徽章與每筆完成後之「當下帳戶餘額 `account_balance_after`」），採純檢視模式（不疊加編輯／刪除），底部附「前往收支明細頁」快捷連結。主銀行與預留金子帳戶各自獨立顯示自身明細，確保每筆當下帳戶餘額 100% 連貫精準。
+2. **共用明細列與獨立對帳邊界**：明細清單復用 `TransactionRow`（按日期與時間由新到舊排列，完整呈現分類圖示、備註、`MM/DD HH:mm`、公私帳徽章與每筆完成後之「當下帳戶餘額 `account_balance_after`」），採純檢視模式（不疊加編輯／刪除），底部附「前往收支明細頁」快捷連結（帶入 `?account_id=&from=&to=` 初始篩選，見「收支明細頁 URL 初始篩選」）。主銀行與預留金子帳戶各自獨立顯示自身明細，確保每筆當下帳戶餘額 100% 連貫精準。
 _Avoid_: 跳離帳戶頁才看得到單一帳戶明細 (forcing full page navigation just to inspect a single account's monthly statement)、將主銀行與預留金子帳戶明細混列導致當下餘額跳動無法對帳 (mixing parent bank and reserve sub-account rows causing discontinuous running balances)
+
+**Credit Card Cycle Statement Modal (信用卡結帳週期明細彈窗)**:
+於信用卡卡片「未出帳」列之「校準／出帳作業」旁提供「本期明細」按鈕（不受 `canOperateCard` 限制，伴侶脫敏私卡亦顯示），開啟以「結帳週期」而非自然月切分之純檢視明細彈窗（標題「{卡名} · 結帳週期明細」，復用帳戶當月明細彈窗之元件）：
+1. **當期結帳區間（Current Statement Cycle）**：預設顯示「進行中週期」＝上次結帳日隔天 ～ 下次結帳日（例：今日 12/20、結帳日 15 號 → `2026-12-16 ～ 2027-01-15（本期）`）；結帳日當天歸屬於以該日結束之週期（與 `date > S_prev` 未出帳規則一致）。結帳日大於當月天數時沿用既有月底夾限規則（`utils/cycle.ts`）。此區間與出帳作業之「客觀結算區間」（最近一期已結帳）為不同概念，嚴禁混用。
+2. **週期切換範圍**：提供「上一期／下一期」切換，往前不限、往後最多至進行中週期（不可切至未來）；非本期時提供「回到本期」。
+3. **純依收支日期歸屬**：週期明細為單純日期區間查詢（`account_id + from + to`），同一筆收支只出現在其收支日期所屬之一期；延至下期／已出帳僅以徽章（`[已出帳]`、`[延至下期]`）提示，實際帳單組成仍以出帳作業為準，不依 `billed_statement_date` 重現帳單。
+4. **信用卡語意摘要**：頂部顯示「刷卡金額（N 筆）／刷退折抵（N 筆）／週期淨消費（＝刷卡 − 刷退）」；「信用卡還款」沖銷流水另列「本期還款」，不混入淨消費。不顯示存款式當下餘額。
+5. **未設定結帳日退回自然月**：`statement_day` 為空之卡片仍顯示按鈕，彈窗退回自然月模式並提示「未設定結帳日，以自然月顯示」與設定入口。
+6. **伴侶私卡隱私邊界**：伴侶脫敏私卡僅列出當前使用者可見之明細（家庭公帳代墊＋本人所記，沿用後端 `scope=all` 規則），標題加註「僅顯示公帳代墊」，不顯示卡片總額與私帳金額。
+7. **前往收支明細頁**：底部連結帶入該卡 `account_id` 與所選週期起訖日作為收支明細頁初始篩選。
+_Avoid_: 以自然月檢視信用卡消費導致與帳單週期對不上 (calendar-month view misaligned with billing cycle)、將進行中週期與出帳作業結算區間混為一談 (conflating in-progress cycle with rollover settlement interval)、將信用卡還款計入週期淨消費 (counting repayments as cycle spending)、依出帳歸屬重複呈現延入款造成同筆出現兩期 (showing a deferred item in two cycles)、伴侶私卡洩漏私帳明細或金額 (leaking partner private card spending)
+
+**Transactions URL Initial Filter (收支明細頁 URL 初始篩選)**:
+收支明細頁（`Transactions`）支援以 `?account_id=&from=&to=` 查詢參數初始化帳戶與日期區間篩選，供帳戶當月明細彈窗與信用卡結帳週期明細彈窗之「前往收支明細頁」連結帶入；讀入後與一般篩選相同，可由使用者自由修改。
+_Avoid_: 跳轉後篩選條件遺失需重新手動挑選 (losing filter context on navigation)
 
 **Credit Card (信用卡帳戶)**:
 發卡機構授予循環信用額度之負債帳戶。
