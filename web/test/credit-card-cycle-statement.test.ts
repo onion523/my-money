@@ -100,6 +100,35 @@ describe('Credit card cycle statement helpers (#272)', () => {
         net: 1700,
         repayment: 5000,
         repaymentCount: 1,
+        priorDeferredCount: 0,
+        priorDeferredNet: 0,
+        deferredOutCount: 0,
+        deferredOutNet: 0,
+      });
+    });
+
+    it('includes prior-cycle deferred items and excludes current-cycle deferred-out items (#279)', () => {
+      const summary = summarizeCardCycle(
+        [
+          { type: 'expense', category: '餐飲', amount: 800, date: '2026-11-20', defer_to_next_statement: 1, is_billed: 0 },
+          { type: 'expense', category: '購物', amount: 1500, date: '2026-12-18', defer_to_next_statement: 0, is_billed: 0 },
+          { type: 'expense', category: '旅遊', amount: 3000, date: '2026-12-20', defer_to_next_statement: 1, is_billed: 0 },
+          { type: 'income', category: '購物', amount: 200, date: '2026-12-21', defer_to_next_statement: 0, is_billed: 0 },
+        ],
+        '2026-12-16',
+      );
+      expect(summary).toEqual({
+        spend: 2300,
+        spendCount: 2,
+        refund: 200,
+        refundCount: 1,
+        net: 2100,
+        repayment: 0,
+        repaymentCount: 0,
+        priorDeferredCount: 1,
+        priorDeferredNet: 800,
+        deferredOutCount: 1,
+        deferredOutNet: 3000,
       });
     });
 
@@ -112,6 +141,10 @@ describe('Credit card cycle statement helpers (#272)', () => {
         net: 0,
         repayment: 0,
         repaymentCount: 0,
+        priorDeferredCount: 0,
+        priorDeferredNet: 0,
+        deferredOutCount: 0,
+        deferredOutNet: 0,
       });
     });
   });

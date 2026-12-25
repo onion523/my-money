@@ -71,6 +71,8 @@ export default function Transactions() {
   const [scopeFilter, setScopeFilter] = useState<'all' | 'household' | 'personal'>('all')
   const [startDate, setStartDate] = useState(initialUrlFilters.from ?? `${thisMonth()}-01`)
   const [endDate, setEndDate] = useState(initialUrlFilters.to ?? today())
+  const [includePriorDeferred, setIncludePriorDeferred] = useState(Boolean(initialUrlFilters.include_prior_deferred))
+  const [cycleStatementDate, setCycleStatementDate] = useState<string | undefined>(initialUrlFilters.cycle_statement_date)
   const [keyword, setKeyword] = useState('')
   const [debouncedKeyword, setDebouncedKeyword] = useState('')
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false)
@@ -138,11 +140,15 @@ export default function Transactions() {
       scope: scopeFilter,
     }
     if (accountFilter !== 'all') params.account_id = accountFilter
+    if (includePriorDeferred && accountFilter !== 'all' && startDate) {
+      params.include_prior_deferred = '1'
+      if (cycleStatementDate) params.cycle_statement_date = cycleStatementDate
+    }
     if (typeFilter !== 'all') params.type = typeFilter
     if (categoryFilter !== '全部') params.category = categoryFilter
     if (debouncedKeyword.trim()) params.q = debouncedKeyword.trim()
     return params
-  }, [startDate, endDate, scopeFilter, accountFilter, typeFilter, categoryFilter, debouncedKeyword])
+  }, [startDate, endDate, scopeFilter, accountFilter, includePriorDeferred, cycleStatementDate, typeFilter, categoryFilter, debouncedKeyword])
 
   // 載入資料（以 cursor 分頁；keepRange 為 true 時就地重載目前已載入的範圍並保留捲動位置）
   // 初次掛載或收支異動後才更新 accounts
@@ -580,7 +586,13 @@ export default function Transactions() {
               id="filter-account"
               className="input"
               value={accountFilter}
-              onChange={e => setAccountFilter(e.target.value)}
+              onChange={e => {
+                setAccountFilter(e.target.value)
+                if (e.target.value === 'all') {
+                  setIncludePriorDeferred(false)
+                  setCycleStatementDate(undefined)
+                }
+              }}
             >
               <option value="all">全部帳戶</option>
               {scopedAccounts.map(acc => (
@@ -594,8 +606,45 @@ export default function Transactions() {
 
         {/* 篩選結果加總橫條 */}
         <div className="tx-summary-strip">
-          <div className="tx-summary-count">
-            篩選筆數：<strong>{totalCount}</strong> 筆
+          <div className="tx-summary-count" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span>篩選筆數：<strong>{totalCount}</strong> 筆</span>
+            {includePriorDeferred && accountFilter !== 'all' && (
+              <span
+                className="badge"
+                style={{
+                  background: 'rgba(245, 158, 11, 0.16)',
+                  color: 'var(--color-amber-text)',
+                  border: '1px solid rgba(245, 158, 11, 0.35)',
+                  fontSize: '0.72rem',
+                  padding: '2px 8px',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                }}
+              >
+                <span>含上期延入</span>
+                <button
+                  type="button"
+                  aria-label="移除含上期延入篩選"
+                  onClick={() => {
+                    setIncludePriorDeferred(false)
+                    setCycleStatementDate(undefined)
+                  }}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: 'inherit',
+                    cursor: 'pointer',
+                    padding: 0,
+                    lineHeight: 1,
+                    fontWeight: 700,
+                    fontSize: '0.82rem',
+                  }}
+                >
+                  ×
+                </button>
+              </span>
+            )}
           </div>
           <div className="tx-summary-metrics">
             <div className="tx-summary-metric">
@@ -693,6 +742,7 @@ export default function Transactions() {
                         key={tx.id}
                         tx={tx}
                         showDate={false}
+                        isPriorDeferred={Boolean(includePriorDeferred && startDate && tx.date < startDate)}
                         onClick={editable ? () => handleOpenEdit(tx) : undefined}
                         actions={
                           duplicable || editable ? (

@@ -96,9 +96,19 @@ function buildScopeCondition(userId: string, memberUserIds: string[], scope?: st
 function buildTransactionFilter(
   userId: string,
   memberUserIds: string[],
-  query: { scope?: string; category?: string; account_id?: string; from?: string; to?: string; type?: string; q?: string }
+  query: {
+    scope?: string;
+    category?: string;
+    account_id?: string;
+    from?: string;
+    to?: string;
+    type?: string;
+    q?: string;
+    include_prior_deferred?: string;
+    cycle_statement_date?: string;
+  }
 ): { whereSql: string; params: (string | number)[] } {
-  const { scope = 'all', category, account_id, from, to, type, q } = query;
+  const { scope = 'all', category, account_id, from, to, type, q, include_prior_deferred, cycle_statement_date } = query;
   const { condition, params: scopeParams } = buildScopeCondition(userId, memberUserIds, scope);
   let whereSql = condition;
   const params: (string | number)[] = [...scopeParams];
@@ -106,8 +116,32 @@ function buildTransactionFilter(
   if (category) { whereSql += ' AND t.category = ?'; params.push(category); }
   if (account_id) { whereSql += ' AND t.account_id = ?'; params.push(account_id); }
   if (type === 'income' || type === 'expense') { whereSql += ' AND t.type = ?'; params.push(type); }
-  if (from) { whereSql += ' AND t.date >= ?'; params.push(from); }
-  if (to) { whereSql += ' AND t.date <= ?'; params.push(to); }
+
+  const wantPriorDeferred =
+    (include_prior_deferred === '1' || include_prior_deferred === 'true') &&
+    Boolean(account_id) &&
+    Boolean(from);
+
+  if (wantPriorDeferred && from) {
+    const stmtDate = cycle_statement_date?.trim();
+    const rangeParts = ['t.date >= ?'];
+    const rangeParams: (string | number)[] = [from];
+    if (to) {
+      rangeParts.push('t.date <= ?');
+      rangeParams.push(to);
+    }
+    if (stmtDate) {
+      whereSql += ` AND ((${rangeParts.join(' AND ')}) OR (t.date < ? AND TRIM(COALESCE(t.billed_statement_date, '')) = ?))`;
+      params.push(...rangeParams, from, stmtDate);
+    } else {
+      whereSql += ` AND ((${rangeParts.join(' AND ')}) OR (t.date < ? AND t.is_billed = 0 AND t.defer_to_next_statement = 1))`;
+      params.push(...rangeParams, from);
+    }
+  } else {
+    if (from) { whereSql += ' AND t.date >= ?'; params.push(from); }
+    if (to) { whereSql += ' AND t.date <= ?'; params.push(to); }
+  }
+
   if (q && q.trim()) {
     const kw = `%${q.trim().toLowerCase()}%`;
     whereSql += " AND (LOWER(COALESCE(t.note, '')) LIKE ? OR LOWER(COALESCE(t.category, '')) LIKE ? OR LOWER(COALESCE(a.name, '')) LIKE ? OR LOWER(COALESCE(u.name, '')) LIKE ?)";
@@ -124,7 +158,7 @@ transactions.get('/', async (c) => {
     ensureAccountsSchema(c.env.DB),
     getUserHousehold(c.env.DB, userId),
   ]);
-  const { category, from, to, scope = 'all', limit = '50', offset, account_id, cursor, type, q } = c.req.query();
+  const { category, from, to, scope = 'all', limit = '50', offset, account_id, cursor, type, q, include_prior_deferred, cycle_statement_date } = c.req.query();
 
   const { whereSql, params } = buildTransactionFilter(userId, memberUserIds, {
     scope,
@@ -134,6 +168,8 @@ transactions.get('/', async (c) => {
     to,
     type,
     q,
+    include_prior_deferred,
+    cycle_statement_date,
   });
 
   let sql = `SELECT t.*, a.name as account_name, a.is_joint as account_is_joint, a.type as account_type, a.user_id as _account_user_id, a.balance as _account_current_balance, u.name as user_name FROM transactions t LEFT JOIN accounts a ON t.account_id = a.id LEFT JOIN users u ON t.user_id = u.id WHERE ${whereSql}`;
@@ -252,7 +288,7 @@ transactions.get('/summary/range', async (c) => {
     ensureAccountsSchema(c.env.DB),
     getUserHousehold(c.env.DB, userId),
   ]);
-  const { category, from, to, scope = 'all', account_id, type, q } = c.req.query();
+  const { category, from, to, scope = 'all', account_id, type, q, include_prior_deferred, cycle_statement_date } = c.req.query();
 
   const { whereSql, params } = buildTransactionFilter(userId, memberUserIds, {
     scope,
@@ -262,6 +298,8 @@ transactions.get('/summary/range', async (c) => {
     to,
     type,
     q,
+    include_prior_deferred,
+    cycle_statement_date,
   });
 
   const baseFrom = `FROM transactions t LEFT JOIN accounts a ON t.account_id = a.id LEFT JOIN users u ON t.user_id = u.id WHERE ${whereSql}`;

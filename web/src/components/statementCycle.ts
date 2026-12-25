@@ -4,6 +4,8 @@ export interface TransactionsFilterParams {
   account_id?: string;
   from?: string;
   to?: string;
+  include_prior_deferred?: boolean;
+  cycle_statement_date?: string;
 }
 
 export interface CycleRangeResult {
@@ -21,6 +23,10 @@ export interface CardCycleSummary {
   net: number;
   repayment: number;
   repaymentCount: number;
+  priorDeferredCount: number;
+  priorDeferredNet: number;
+  deferredOutCount: number;
+  deferredOutNet: number;
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -119,14 +125,22 @@ export function getCycleRange(
 }
 
 /**
- * 計算信用卡結帳週期語意摘要：
- * - 刷卡金額（expense）
- * - 刷退折抵（income 且非「信用卡還款」）
- * - 週期淨消費 = 刷卡金額 - 刷退折抵
+ * 計算信用卡結帳週期語意摘要（#270, #279）：
+ * - 納入上期延入款（date < cycleFrom）
+ * - 扣除本期區間內已標記延至下期之項目（date >= cycleFrom && defer_to_next_statement === 1 && is_billed !== 1）
+ * - 刷卡金額（expense）、刷退折抵（income 且非「信用卡還款」）、週期淨消費 = 刷卡金額 - 刷退折抵
  * - 本期還款（income 且分類為「信用卡還款」，不混入淨消費）
  */
 export function summarizeCardCycle(
-  txs: Array<{ type: string; category?: string; amount: number }>,
+  txs: Array<{
+    type: string;
+    category?: string;
+    amount: number;
+    date?: string;
+    defer_to_next_statement?: number;
+    is_billed?: number;
+  }>,
+  cycleFrom?: string,
 ): CardCycleSummary {
   let spend = 0;
   let spendCount = 0;
@@ -134,20 +148,39 @@ export function summarizeCardCycle(
   let refundCount = 0;
   let repayment = 0;
   let repaymentCount = 0;
+  let priorDeferredCount = 0;
+  let priorDeferredNet = 0;
+  let deferredOutCount = 0;
+  let deferredOutNet = 0;
 
   for (const tx of txs) {
     const amt = Number(tx.amount || 0);
+    if (tx.type === 'income' && tx.category === '信用卡還款') {
+      repayment += amt;
+      repaymentCount += 1;
+      continue;
+    }
+
+    const isPriorDeferred = Boolean(cycleFrom && tx.date && tx.date < cycleFrom);
+    const isDeferredOut = !isPriorDeferred && Number(tx.defer_to_next_statement || 0) === 1 && Number(tx.is_billed || 0) !== 1;
+
+    if (isDeferredOut) {
+      deferredOutCount += 1;
+      deferredOutNet += tx.type === 'expense' ? amt : -amt;
+      continue;
+    }
+
+    if (isPriorDeferred) {
+      priorDeferredCount += 1;
+      priorDeferredNet += tx.type === 'expense' ? amt : -amt;
+    }
+
     if (tx.type === 'expense') {
       spend += amt;
       spendCount += 1;
     } else if (tx.type === 'income') {
-      if (tx.category === '信用卡還款') {
-        repayment += amt;
-        repaymentCount += 1;
-      } else {
-        refund += amt;
-        refundCount += 1;
-      }
+      refund += amt;
+      refundCount += 1;
     }
   }
 
@@ -159,6 +192,10 @@ export function summarizeCardCycle(
     net: spend - refund,
     repayment,
     repaymentCount,
+    priorDeferredCount,
+    priorDeferredNet,
+    deferredOutCount,
+    deferredOutNet,
   };
 }
 
@@ -168,6 +205,12 @@ export function buildTransactionsFilterUrl(params: TransactionsFilterParams): st
   if (params.account_id) qs.set('account_id', params.account_id);
   if (params.from) qs.set('from', params.from);
   if (params.to) qs.set('to', params.to);
+  if (params.include_prior_deferred && params.account_id && params.from) {
+    qs.set('include_prior_deferred', '1');
+    if (params.cycle_statement_date && isValidDateString(params.cycle_statement_date)) {
+      qs.set('cycle_statement_date', params.cycle_statement_date);
+    }
+  }
   const s = qs.toString();
   return s ? `/transactions?${s}` : '/transactions';
 }
@@ -184,5 +227,14 @@ export function parseTransactionsFilterParams(search: URLSearchParams): Transact
   if (validFrom && validTo && validFrom > validTo) return result;
   if (validFrom) result.from = validFrom;
   if (validTo) result.to = validTo;
+
+  const incPrior = search.get('include_prior_deferred');
+  if ((incPrior === '1' || incPrior === 'true') && result.account_id && result.from) {
+    result.include_prior_deferred = true;
+    const stmtDate = search.get('cycle_statement_date');
+    if (isValidDateString(stmtDate)) {
+      result.cycle_statement_date = stmtDate;
+    }
+  }
   return result;
 }

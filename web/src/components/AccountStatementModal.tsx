@@ -99,7 +99,9 @@ export default function AccountStatementModal({
 
     try {
       if (isCreditCard) {
-        // 信用卡週期明細需載入整期所有分頁，確保刷卡／刷退／還款摘要 100% 精準
+        const usePriorDeferred = Boolean(cycleRange && !cycleRange.isCalendarFallback);
+        const cycleStmtDate = usePriorDeferred && cycleRange && !cycleRange.isCurrent ? cycleRange.to : undefined;
+        // 信用卡週期明細需載入整期所有分頁（含上期延入款），確保刷卡／刷退／還款摘要 100% 精準
         const collected: Transaction[] = [];
         let cursor: string | null = null;
         for (let page = 0; page < MAX_CYCLE_PAGES; page += 1) {
@@ -109,6 +111,8 @@ export default function AccountStatementModal({
             from,
             to,
             limit: '200',
+            ...(usePriorDeferred ? { include_prior_deferred: '1' } : {}),
+            ...(cycleStmtDate ? { cycle_statement_date: cycleStmtDate } : {}),
             ...(cursor ? { cursor } : {}),
           });
           if (reqId !== requestIdRef.current) return;
@@ -170,9 +174,19 @@ export default function AccountStatementModal({
   const net = totalIncome - totalExpense;
   const totalCount = summary?.count ?? items.length;
 
+  const priorDeferredItems = useMemo(() => {
+    if (!isCreditCard || !cycleRange || cycleRange.isCalendarFallback) return [];
+    return items.filter((tx) => tx.date < cycleRange.from);
+  }, [isCreditCard, cycleRange, items]);
+
+  const currentCycleItems = useMemo(() => {
+    if (!isCreditCard || !cycleRange || cycleRange.isCalendarFallback) return items;
+    return items.filter((tx) => tx.date >= cycleRange.from);
+  }, [isCreditCard, cycleRange, items]);
+
   const cardSummary = useMemo(
-    () => (isCreditCard ? summarizeCardCycle(items) : null),
-    [isCreditCard, items],
+    () => (isCreditCard ? summarizeCardCycle(items, cycleRange && !cycleRange.isCalendarFallback ? cycleRange.from : undefined) : null),
+    [isCreditCard, items, cycleRange],
   );
 
   const modalTitle = isCreditCard
@@ -422,6 +436,33 @@ export default function AccountStatementModal({
                 {formatCurrency(cardSummary.repayment)}（{cardSummary.repaymentCount} 筆）
               </span>
             </div>
+            {(cardSummary.priorDeferredCount > 0 || cardSummary.deferredOutCount > 0) && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 10,
+                  padding: '6px 10px',
+                  borderRadius: 8,
+                  background: 'rgba(245, 158, 11, 0.08)',
+                  border: '1px solid rgba(245, 158, 11, 0.28)',
+                  fontSize: '0.76rem',
+                  color: 'var(--color-amber-text)',
+                }}
+              >
+                {cardSummary.priorDeferredCount > 0 && (
+                  <span>
+                    含上期延入 <strong>{cardSummary.priorDeferredCount} 筆</strong>（{formatCurrency(cardSummary.priorDeferredNet)}）
+                  </span>
+                )}
+                {cardSummary.deferredOutCount > 0 && (
+                  <span>
+                    已扣除本期延至下期 <strong>{cardSummary.deferredOutCount} 筆</strong>（{formatCurrency(cardSummary.deferredOutNet)}）
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         ) : (
           <div
@@ -499,9 +540,46 @@ export default function AccountStatementModal({
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column' }}>
-              {items.map((tx) => (
-                <TransactionRow key={tx.id} tx={tx} showDate />
-              ))}
+              {priorDeferredItems.length > 0 && (
+                <div>
+                  <div
+                    style={{
+                      padding: '6px 12px',
+                      fontSize: '0.76rem',
+                      fontWeight: 700,
+                      color: 'var(--color-amber-text)',
+                      background: 'rgba(245, 158, 11, 0.12)',
+                      borderBottom: '1px solid rgba(245, 158, 11, 0.25)',
+                    }}
+                  >
+                    上期延入（{priorDeferredItems.length} 筆）
+                  </div>
+                  {priorDeferredItems.map((tx) => (
+                    <TransactionRow key={tx.id} tx={tx} showDate isPriorDeferred />
+                  ))}
+                  <div
+                    style={{
+                      padding: '6px 12px',
+                      fontSize: '0.76rem',
+                      fontWeight: 600,
+                      color: 'var(--text-secondary)',
+                      background: 'var(--bg-surface-2)',
+                      borderTop: '1px solid var(--border-color)',
+                      borderBottom: '1px solid var(--border-color)',
+                    }}
+                  >
+                    本期收支（{currentCycleItems.length} 筆）
+                  </div>
+                </div>
+              )}
+              {currentCycleItems.map((tx) => {
+                const isDeferredOut = Boolean(
+                  isCreditCard && tx.defer_to_next_statement === 1 && tx.is_billed !== 1,
+                );
+                return (
+                  <TransactionRow key={tx.id} tx={tx} showDate isDeferredOut={isDeferredOut} />
+                );
+              })}
               {nextCursor && (
                 <div style={{ padding: 10, textAlign: 'center', borderTop: '1px solid var(--border-color)' }}>
                   <button
@@ -525,6 +603,11 @@ export default function AccountStatementModal({
               account_id: account.id,
               from: activeDateRange.from,
               to: activeDateRange.to,
+              include_prior_deferred: Boolean(isCreditCard && cycleRange && !cycleRange.isCalendarFallback),
+              cycle_statement_date:
+                isCreditCard && cycleRange && !cycleRange.isCalendarFallback && !cycleRange.isCurrent
+                  ? cycleRange.to
+                  : undefined,
             })}
             onClick={onClose}
             className="btn btn-sm btn-ghost"

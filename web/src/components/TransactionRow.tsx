@@ -9,9 +9,18 @@ interface TransactionRowProps {
   showDate?: boolean;
   actions?: React.ReactNode;
   onClick?: () => void;
+  isPriorDeferred?: boolean;
+  isDeferredOut?: boolean;
 }
 
-export default function TransactionRow({ tx, showDate = false, actions, onClick }: TransactionRowProps) {
+export default function TransactionRow({
+  tx,
+  showDate = false,
+  actions,
+  onClick,
+  isPriorDeferred = false,
+  isDeferredOut = false,
+}: TransactionRowProps) {
   const timeStr = formatTxTime(tx.created_at);
   const timePrefix = showDate
     ? `${formatDate(tx.date)}${timeStr ? ` ${timeStr}` : ''} · `
@@ -33,6 +42,7 @@ export default function TransactionRow({ tx, showDate = false, actions, onClick 
       role={onClick ? 'button' : undefined}
       tabIndex={onClick ? 0 : undefined}
       onKeyDown={handleKeyDown}
+      style={isDeferredOut ? { opacity: 0.65 } : undefined}
     >
       <div className={`tx-icon ${tx.type}`}>
         <CategoryIcon category={tx.category} size={18} />
@@ -68,7 +78,13 @@ export default function TransactionRow({ tx, showDate = false, actions, onClick 
               <span>已出帳</span>
             </span>
           )}
-          {tx.defer_to_next_statement === 1 && tx.is_billed === 0 && (
+          {isPriorDeferred && (
+            <span className="badge" style={{ background: 'rgba(245, 158, 11, 0.2)', color: 'var(--color-amber-text)', border: '1px solid rgba(245, 158, 11, 0.4)', fontSize: '0.7rem', padding: '1px 6px', gap: 3, fontWeight: 600 }}>
+              <CalendarClock size={11} style={{ flexShrink: 0 }} />
+              <span>上期延入</span>
+            </span>
+          )}
+          {!isPriorDeferred && tx.defer_to_next_statement === 1 && tx.is_billed === 0 && (
             <span className="badge" style={{ background: 'rgba(245, 158, 11, 0.15)', color: 'var(--color-amber-text)', fontSize: '0.7rem', padding: '1px 6px', gap: 3 }}>
               <CalendarClock size={11} style={{ flexShrink: 0 }} />
               <span>延至下期</span>
@@ -89,7 +105,14 @@ export default function TransactionRow({ tx, showDate = false, actions, onClick 
       </div>
       <div className="tx-side">
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
-          <div className={`tx-amount ${tx.type}`} style={{ fontSize: '1.05rem', whiteSpace: 'nowrap' }}>
+          <div
+            className={`tx-amount ${tx.type}`}
+            style={{
+              fontSize: '1.05rem',
+              whiteSpace: 'nowrap',
+              ...(isDeferredOut ? { textDecoration: 'line-through', color: 'var(--text-muted)' } : {}),
+            }}
+          >
             {tx.type === 'income' ? '+' : '-'}{formatCurrency(tx.amount)}
           </div>
           {tx.account_balance_after !== null && tx.account_balance_after !== undefined && (

@@ -457,6 +457,8 @@ export interface TransactionFilterParams {
   category?: string;
   type?: 'income' | 'expense' | string;
   q?: string;
+  include_prior_deferred?: string;
+  cycle_statement_date?: string;
   cursor?: string;
   limit?: string;
   offset?: string;

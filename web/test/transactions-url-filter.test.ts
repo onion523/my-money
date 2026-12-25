@@ -17,10 +17,26 @@ describe('Transactions URL initial filter (#271)', () => {
     expect(buildTransactionsFilterUrl({ account_id: 'acc-1' })).toBe('/transactions?account_id=acc-1');
   });
 
-  it('round-trips through the parser', () => {
+  it('round-trips through the parser including include_prior_deferred and cycle_statement_date (#279)', () => {
     const url = buildTransactionsFilterUrl({ account_id: 'a b/c', from: '2026-11-16', to: '2026-12-15' });
     const parsed = parseTransactionsFilterParams(new URLSearchParams(url.split('?')[1]));
     expect(parsed).toEqual({ account_id: 'a b/c', from: '2026-11-16', to: '2026-12-15' });
+
+    const priorUrl = buildTransactionsFilterUrl({
+      account_id: 'card-1',
+      from: '2026-11-16',
+      to: '2026-12-15',
+      include_prior_deferred: true,
+      cycle_statement_date: '2026-12-15',
+    });
+    expect(priorUrl).toBe('/transactions?account_id=card-1&from=2026-11-16&to=2026-12-15&include_prior_deferred=1&cycle_statement_date=2026-12-15');
+    expect(parseTransactionsFilterParams(new URLSearchParams(priorUrl.split('?')[1]))).toEqual({
+      account_id: 'card-1',
+      from: '2026-11-16',
+      to: '2026-12-15',
+      include_prior_deferred: true,
+      cycle_statement_date: '2026-12-15',
+    });
   });
 
   it('ignores invalid dates and empty account ids', () => {
