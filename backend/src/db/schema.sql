@@ -259,7 +259,8 @@ CREATE TABLE IF NOT EXISTS webauthn_challenges (
   challenge TEXT PRIMARY KEY,
   purpose TEXT NOT NULL CHECK(purpose IN ('register', 'login')),
   user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
-  expires_at INTEGER NOT NULL
+  expires_at INTEGER NOT NULL,
+  used_at INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
@@ -330,11 +331,10 @@ CREATE TABLE IF NOT EXISTS mcp_rate_limits (
   count INTEGER NOT NULL DEFAULT 0
 );
 
--- Schema 版本閘道 (ADR-0051)
+-- Schema 版本閘道 (ADR-0051：由 schemaGate.ts 完成所有欄位與索引升級後寫入版本號)
 CREATE TABLE IF NOT EXISTS _schema_meta (
   id INTEGER PRIMARY KEY CHECK(id = 1),
   version INTEGER NOT NULL,
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
-INSERT OR REPLACE INTO _schema_meta (id, version, updated_at) VALUES (1, 51, CURRENT_TIMESTAMP);
 

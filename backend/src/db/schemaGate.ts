@@ -6,7 +6,7 @@
  * 本機開發與測試新建立的資料庫若版本落後，則於首次請求自動補齊結構並寫入最新版本號。
  */
 
-export const SCHEMA_VERSION = 51;
+export const SCHEMA_VERSION = 52;
 export const RAW_DB_SYMBOL = Symbol.for('my_money.raw_db');
 
 const verifiedDbs = new WeakSet<object>();
