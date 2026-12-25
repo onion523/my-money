@@ -1,7 +1,7 @@
 import { FamilySkeleton } from '../components/Skeleton'
 import { useState, useEffect } from 'react'
 import { useStore } from '../store/useStore'
-import { householdApi, HouseholdData, HouseholdMember, HouseholdAdvance, accountsApi, Account, txApi, HouseholdReimbursementItem } from '../api/client'
+import { householdApi, getCachedData, HouseholdData, HouseholdMember, HouseholdAdvance, accountsApi, Account, txApi, HouseholdReimbursementItem } from '../api/client'
 import { formatCurrency, today, formatLocalDate, formatTxDateTime } from '../components/utils'
 import Modal from '../components/Modal'
 import FormulaTooltip from '../components/FormulaTooltip'
@@ -83,6 +83,8 @@ export default function Family() {
   const [editingReimbLoading, setEditingReimbLoading] = useState(false)
   const [editingReimbError, setEditingReimbError] = useState('')
   const [deletingReimbId, setDeletingReimbId] = useState<string | null>(null)
+  const [historyOffset, setHistoryOffset] = useState(0)
+  const [loadingMoreHistory, setLoadingMoreHistory] = useState(false)
 
   const handleDeleteReimbursement = async (reimbId: string) => {
     if (!window.confirm('確定要刪除此筆報銷紀錄嗎？刪除後將同時刪除轉出與轉入流水、退回帳戶餘額，並將結清之代墊明細退回待報銷清單。')) return
@@ -221,9 +223,61 @@ export default function Family() {
     }
   }
 
-  const loadData = async () => {
+  const handleLoadMoreHistory = async () => {
+    if (loadingMoreHistory) return
+    const nextOffset = historyOffset + 50
     try {
-      setLoading(true)
+      setLoadingMoreHistory(true)
+      const more = await householdApi.advances({ history_limit: 50, history_offset: nextOffset })
+      if (Array.isArray(more)) {
+        const moreByUser = new Map(more.map(m => [m.user_id, m]))
+        setAdvances(prev => prev.map(adv => {
+          const next = moreByUser.get(adv.user_id)
+          if (!next) return adv
+          const existingSettledIds = new Set((adv.settled_items || []).map(i => i.id))
+          const appendedSettled = (next.settled_items || []).filter(i => !existingSettledIds.has(i.id))
+          const existingReimbIds = new Set((adv.reimbursement_items || []).map(i => i.id))
+          const appendedReimb = (next.reimbursement_items || []).filter(i => !existingReimbIds.has(i.id))
+          return {
+            ...adv,
+            settled_items: [...(adv.settled_items || []), ...appendedSettled],
+            settled_total: next.settled_total ?? adv.settled_total,
+            settled_has_more: next.settled_has_more,
+            reimbursement_items: [...(adv.reimbursement_items || []), ...appendedReimb],
+            reimbursement_total: next.reimbursement_total ?? adv.reimbursement_total,
+            reimbursement_has_more: next.reimbursement_has_more,
+          }
+        }))
+        setHistoryOffset(nextOffset)
+      }
+    } catch (err: any) {
+      alert(err.message || '載入更多歷史紀錄失敗')
+    } finally {
+      setLoadingMoreHistory(false)
+    }
+  }
+
+  const loadData = async () => {
+    const cachedHousehold = getCachedData<HouseholdData>('/households/current')
+    const cachedAdvances = getCachedData<HouseholdAdvance[]>('/households/advances')
+    const cachedAccs = getCachedData<Account[]>('/accounts')
+    const hasWarmCache = Boolean(cachedHousehold && cachedAdvances)
+    if (cachedHousehold) {
+      setData(cachedHousehold)
+      if (cachedHousehold.activeInvitation) {
+        setInviteCode(cachedHousehold.activeInvitation.code)
+        setInviteExpires(cachedHousehold.activeInvitation.expires_at)
+      }
+    }
+    if (cachedAdvances) setAdvances(cachedAdvances)
+    if (cachedAccs) {
+      setAllAccounts(cachedAccs)
+      setJointAccounts(cachedAccs.filter(a => a.is_joint === 1 && (a.type === 'bank' || a.type === 'cash')))
+    }
+    if (hasWarmCache) setLoading(false)
+
+    try {
+      if (!hasWarmCache) setLoading(true)
       const [res, advList, accs] = await Promise.all([
         householdApi.current(),
         householdApi.advances(),
@@ -231,6 +285,7 @@ export default function Family() {
       ])
       setData(res)
       setAdvances(advList || [])
+      setHistoryOffset(0)
       setAllAccounts(accs || [])
       setJointAccounts((accs || []).filter(a => a.is_joint === 1 && (a.type === 'bank' || a.type === 'cash')))
       if (res.activeInvitation) {
@@ -946,7 +1001,7 @@ export default function Family() {
                               <div className="flex items-center justify-between" style={{ marginBottom: 10, flexWrap: 'wrap', gap: 4 }}>
                                 <h4 style={{ fontSize: '0.92rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6, margin: 0 }}>
                                   <CheckCircle2 size={16} color="var(--color-success)" />
-                                  個人已結清代墊明細 ({settledItems.length} 筆)
+                                  個人已結清代墊明細 ({settledItems.length}{adv.settled_total && adv.settled_total > settledItems.length ? ` / ${adv.settled_total}` : ''} 筆)
                                 </h4>
                                 <span className="text-xs" style={{ color: 'var(--text-secondary)' }}>
                                   已由家庭共同基金撥款報銷或標記已額外處理完成之代墊紀錄
@@ -1056,6 +1111,18 @@ export default function Family() {
                                   ))}
                                 </div>
                               )}
+                              {adv.settled_has_more && (
+                                <div style={{ textAlign: 'center', marginTop: 10 }}>
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    disabled={loadingMoreHistory}
+                                    onClick={handleLoadMoreHistory}
+                                  >
+                                    {loadingMoreHistory ? '載入中...' : `載入更多已結清明細（尚餘 ${(adv.settled_total || 0) - settledItems.length} 筆）`}
+                                  </button>
+                                </div>
+                              )}
                             </div>
                           )}
 
@@ -1064,7 +1131,7 @@ export default function Family() {
                             <div className="flex items-center justify-between" style={{ marginBottom: 10, flexWrap: 'wrap', gap: 4 }}>
                               <h4 style={{ fontSize: '0.92rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6, margin: 0 }}>
                                 <History size={16} color="var(--color-success)" />
-                                共同基金撥款沖帳紀錄 ({reimbItems.length} 筆)
+                                共同基金撥款沖帳紀錄 ({reimbItems.length}{adv.reimbursement_total && adv.reimbursement_total > reimbItems.length ? ` / ${adv.reimbursement_total}` : ''} 筆)
                               </h4>
                               <span className="text-xs" style={{ color: 'var(--text-secondary)' }}>
                                 從家庭共同基金撥回該成員個人帳戶之已報銷紀錄
@@ -1131,6 +1198,18 @@ export default function Family() {
                                     </div>
                                   </div>
                                 ))}
+                              </div>
+                            )}
+                            {adv.reimbursement_has_more && (
+                              <div style={{ textAlign: 'center', marginTop: 10 }}>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  disabled={loadingMoreHistory}
+                                  onClick={handleLoadMoreHistory}
+                                >
+                                  {loadingMoreHistory ? '載入中...' : `載入更多報銷紀錄（尚餘 ${(adv.reimbursement_total || 0) - reimbItems.length} 筆）`}
+                                </button>
                               </div>
                             )}
                           </div>

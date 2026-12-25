@@ -218,7 +218,12 @@ export async function authMiddleware(
     const method = c.req.method.toUpperCase();
     if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
       const nowSec = Math.floor(Date.now() / 1000);
-      if (!(await claimDpopJti(c.env.DB, verified.jti, nowSec))) {
+      let waitUntil: ((p: Promise<unknown>) => void) | undefined;
+      try {
+        const ctx = c.executionCtx;
+        if (ctx && typeof ctx.waitUntil === 'function') waitUntil = (p) => ctx.waitUntil(p);
+      } catch {}
+      if (!(await claimDpopJti(c.env.DB, verified.jti, nowSec, waitUntil))) {
         return unauthorized(c, 'DPoP proof 已被使用', 'DPoP', 'invalid_dpop_proof');
       }
     }

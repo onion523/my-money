@@ -1,98 +1,9 @@
 import { getTaipeiDateString } from '../utils/date';
 import { getStatementCycleDates, determineEnrichedTransactionStates, calculateRolloverDebtBreakdown } from '../utils/cycle';
+import { ensureSchemaReady } from '../db/schemaGate';
 
-let accountsMigrated = false;
-let accountsMigratePromise: Promise<void> | null = null;
 export async function ensureAccountsSchema(db: any) {
-  if (accountsMigrated) return;
-  if (!accountsMigratePromise) {
-    accountsMigratePromise = (async () => {
-      try {
-        await db.prepare('ALTER TABLE accounts ADD COLUMN is_joint INTEGER DEFAULT 0').run();
-      } catch (_) {}
-      try {
-        await db.prepare('ALTER TABLE accounts ADD COLUMN last_rollover_at DATETIME').run();
-      } catch (_) {}
-      try {
-        await db.prepare('ALTER TABLE accounts ADD COLUMN payment_account_id TEXT').run();
-      } catch (_) {}
-      try {
-        await db.prepare('ALTER TABLE accounts ADD COLUMN is_reserve INTEGER NOT NULL DEFAULT 0').run();
-      } catch (_) {}
-      try {
-        await db.prepare('ALTER TABLE accounts ADD COLUMN parent_account_id TEXT DEFAULT NULL').run();
-      } catch (_) {}
-      try {
-        await db.prepare('ALTER TABLE transactions ADD COLUMN unbilled_offset REAL DEFAULT 0').run();
-      } catch (_) {}
-      try {
-        await db.prepare('ALTER TABLE transactions ADD COLUMN is_billed INTEGER NOT NULL DEFAULT 0').run();
-      } catch (_) {}
-      try {
-        await db.prepare('ALTER TABLE transactions ADD COLUMN defer_to_next_statement INTEGER NOT NULL DEFAULT 0').run();
-      } catch (_) {}
-      try {
-        await db.prepare('ALTER TABLE transactions ADD COLUMN reimbursement_id TEXT').run();
-      } catch (_) {}
-      try {
-        await db.prepare('ALTER TABLE transactions ADD COLUMN billed_statement_date TEXT').run();
-      } catch (_) {}
-      try {
-        await db.prepare('ALTER TABLE transactions ADD COLUMN pair_tx_id TEXT').run();
-      } catch (_) {}
-      try {
-        await db.prepare('ALTER TABLE transactions ADD COLUMN updated_at DATETIME DEFAULT NULL').run();
-      } catch (_) {}
-      try {
-        // ADR-0034：idx_tx_pair 與 idx_tx_pair_id 同欄位重複，移除舊名稱減少寫入成本
-        await db.prepare('DROP INDEX IF EXISTS idx_tx_pair').run();
-      } catch (_) {}
-      try {
-        await db.prepare("UPDATE transactions SET reimbursement_id = NULL WHERE reimbursement_id = 'historical_reimbursement'").run();
-      } catch (_) {}
-      try {
-        const tableInfo = await db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='accounts'").first();
-        if (tableInfo && tableInfo.sql && !tableInfo.sql.includes("'cash'")) {
-          await db.prepare("PRAGMA foreign_keys = OFF").run();
-          await db.prepare(`CREATE TABLE IF NOT EXISTS accounts_new (
-            id TEXT PRIMARY KEY,
-            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            name TEXT NOT NULL,
-            type TEXT NOT NULL CHECK(type IN ('bank', 'credit_card', 'cash')),
-            balance REAL NOT NULL DEFAULT 0,
-            credit_limit REAL,
-            statement_day INTEGER,
-            payment_due_day INTEGER,
-            unbilled REAL NOT NULL DEFAULT 0,
-            color TEXT NOT NULL DEFAULT '#FF8A8A',
-            is_joint INTEGER DEFAULT 0,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-          )`).run();
-          await db.prepare(`INSERT OR IGNORE INTO accounts_new (id, user_id, name, type, balance, credit_limit, statement_day, payment_due_day, unbilled, color, is_joint, created_at)
-            SELECT id, user_id, name, type, balance, credit_limit, statement_day, payment_due_day, unbilled, color, COALESCE(is_joint, 0), created_at FROM accounts`).run();
-          await db.prepare(`DROP TABLE accounts`).run();
-          await db.prepare(`ALTER TABLE accounts_new RENAME TO accounts`).run();
-          await db.prepare(`CREATE INDEX IF NOT EXISTS idx_accounts_user ON accounts(user_id)`).run();
-          await db.prepare("PRAGMA foreign_keys = ON").run();
-        }
-      } catch (err) {
-        console.error('Migration accounts check constraint error:', err);
-      }
-      try {
-        await db.batch([
-          db.prepare('CREATE INDEX IF NOT EXISTS idx_tx_account_type_billed_date ON transactions(account_id, type, is_billed, date)'),
-          db.prepare('CREATE INDEX IF NOT EXISTS idx_tx_user_shared_date ON transactions(user_id, is_shared, date)'),
-          db.prepare('CREATE INDEX IF NOT EXISTS idx_tx_pair_id ON transactions(pair_tx_id)'),
-          db.prepare('CREATE INDEX IF NOT EXISTS idx_tx_stats ON transactions(user_id, is_shared, type, date)'),
-          db.prepare('CREATE INDEX IF NOT EXISTS idx_tx_user_sort ON transactions(user_id, date DESC, created_at DESC, id DESC)'),
-        ]);
-      } catch (_) {}
-      accountsMigrated = true;
-    })().finally(() => {
-      accountsMigratePromise = null;
-    });
-  }
-  await accountsMigratePromise;
+  await ensureSchemaReady(db);
 }
 
 import { Hono } from 'hono';
@@ -106,19 +17,30 @@ type Vars = { userId: string; userEmail: string; userName: string };
 const accounts = new Hono<{ Bindings: Env; Variables: Vars }>();
 accounts.use('*', authMiddleware);
 
-// GET /accounts (純唯讀批次聚合，零資料庫寫入，ADR-0023)
-accounts.get('/', async (c) => {
-  await ensureAccountsSchema(c.env.DB);
-  const userId = c.get('userId');
-  const { memberUserIds } = await getUserHousehold(c.env.DB, userId);
+export type CardReadOnlyMetrics = {
+  balance: number;
+  unbilled: number;
+  billed_shared_debt: number;
+  billed_personal_debt: number;
+  unbilled_shared_debt: number;
+  unbilled_personal_debt: number;
+  shared_debt: number;
+  personal_debt: number;
+};
+
+export async function listAccountsWithMetrics(
+  db: any,
+  userId: string,
+  memberUserIds: string[],
+  scope = 'all',
+  precomputedMetricsMap?: Map<string, CardReadOnlyMetrics>
+): Promise<{ accounts: any[]; metricsMap: Map<string, CardReadOnlyMetrics> }> {
   const placeholders = memberUserIds.map(() => '?').join(',');
-  const scope = c.req.query('scope') || 'all';
 
   let sqlCondition = `(a.user_id = ? OR (a.user_id IN (${placeholders}) AND a.is_joint = 1))`;
   let sqlParams: (string | number)[] = [userId, ...memberUserIds];
 
   if (scope === 'household') {
-    // 納入共同帳戶 (is_joint = 1)，以及家庭成員名下有待繳欠款的個人信用卡（後續過濾 shared_debt > 0）
     sqlCondition = `a.user_id IN (${placeholders}) AND (a.is_joint = 1 OR a.type = 'credit_card')`;
     sqlParams = [...memberUserIds];
   } else if (scope === 'personal') {
@@ -126,7 +48,7 @@ accounts.get('/', async (c) => {
     sqlParams = [userId];
   }
 
-  const rows = await c.env.DB.prepare(`
+  const rows = await db.prepare(`
     SELECT a.*, u.name as owner_name,
       pa.name as payment_account_name,
       pa.balance as payment_account_balance,
@@ -140,10 +62,8 @@ accounts.get('/', async (c) => {
   `).bind(...sqlParams).all();
 
   const accRows = (rows.results as any[]) || [];
-  let creditCards = accRows.filter(acc => acc.type === 'credit_card');
+  const creditCards = accRows.filter(acc => acc.type === 'credit_card');
 
-  // 找出當前信用卡所綁定的所有扣款銀行 ID，並將共用同一扣款銀行的其他信用卡一併納入指標計算，
-  // 確保跨視角（例如在公帳視角下，同一私帳銀行同時綁定純私帳卡與代墊卡）也能精準計算該銀行綁定之總張數與總已出帳待扣金額
   const boundBankIds = Array.from(new Set(
     creditCards
       .map(acc => acc.payment_account_id)
@@ -153,7 +73,7 @@ accounts.get('/', async (c) => {
   let allBoundCards = creditCards;
   if (boundBankIds.length > 0) {
     const bankPlaceholders = boundBankIds.map(() => '?').join(',');
-    const siblingRows = await c.env.DB.prepare(`
+    const siblingRows = await db.prepare(`
       SELECT * FROM accounts
       WHERE type = 'credit_card' AND payment_account_id IN (${bankPlaceholders})
     `).bind(...boundBankIds).all();
@@ -165,9 +85,20 @@ accounts.get('/', async (c) => {
     }
   }
 
-  const metricsMap = await computeCreditCardsReadOnlyMetrics(c.env.DB, allBoundCards);
+  let metricsMap: Map<string, CardReadOnlyMetrics>;
+  if (precomputedMetricsMap) {
+    const missingCards = allBoundCards.filter(c => !precomputedMetricsMap.has(c.id));
+    if (missingCards.length > 0) {
+      const extraMetrics = await computeCreditCardsReadOnlyMetrics(db, missingCards);
+      metricsMap = new Map(precomputedMetricsMap);
+      for (const [k, v] of extraMetrics.entries()) metricsMap.set(k, v);
+    } else {
+      metricsMap = precomputedMetricsMap;
+    }
+  } else {
+    metricsMap = await computeCreditCardsReadOnlyMetrics(db, allBoundCards);
+  }
 
-  // 聚合每個扣款銀行名下綁定的信用卡總張數與合計已出帳待扣總額
   const bankBoundStatsMap = new Map<string, { count: number; billedTotal: number }>();
   for (const card of allBoundCards) {
     const payId = card.payment_account_id;
@@ -184,7 +115,6 @@ accounts.get('/', async (c) => {
     const { payment_account_user_id, ...restAcc } = acc;
     if (acc.type !== 'credit_card') return restAcc;
 
-    // 隱私防線：若所綁定的扣款銀行為非本人之個人私帳銀行 (is_joint = 0 AND user_id != userId)，遮蔽該扣款銀行資訊
     const isOtherPrivateBank =
       Boolean(acc.payment_account_id) &&
       (acc.payment_account_is_joint === 0 || acc.payment_account_is_joint === null) &&
@@ -236,10 +166,6 @@ accounts.get('/', async (c) => {
     };
   });
 
-  // 過濾與脫敏處理 (ADR 0015 & ADR 0025)：
-  // 在公帳視角下，若為個人私卡 (is_joint = 0)，必須滿足 shared_debt > 0 才納入展示；
-  // 若為他人私卡，執行隱私脫敏（揭示已出帳公帳待繳與未出帳公帳累計，全面遮蔽個人額度與個人私密消費；
-  // 但若該卡綁定的是家庭共同基金銀行 is_joint = 1，則保留公開之共同基金扣款帳戶資訊）。
   const finalResults = results
     .filter(acc => {
       if (scope === 'household' && acc.is_joint === 0) {
@@ -273,6 +199,16 @@ accounts.get('/', async (c) => {
       return acc;
     });
 
+  return { accounts: finalResults, metricsMap };
+}
+
+// GET /accounts (純唯讀批次聚合，零資料庫寫入，ADR-0023)
+accounts.get('/', async (c) => {
+  await ensureAccountsSchema(c.env.DB);
+  const userId = c.get('userId');
+  const { memberUserIds } = await getUserHousehold(c.env.DB, userId);
+  const scope = c.req.query('scope') || 'all';
+  const { accounts: finalResults } = await listAccountsWithMetrics(c.env.DB, userId, memberUserIds, scope);
   return c.json({ success: true, data: finalResults });
 });
 
@@ -1190,12 +1126,22 @@ export async function computeCreditCardsReadOnlyMetrics(
     slice.forEach((cc, i) => binds.push(start + i, cc.card.id, cc.cutoffStatementDate, cc.prevCutoffStatementDate));
     aggStmts.push(db.prepare(`
       WITH c(idx, card_id, cutoff, prev) AS (VALUES ${values}),
-      m AS (
+      base AS (
         SELECT
           c.idx AS idx,
-          c.card_id AS card_id,
           c.cutoff AS cutoff,
           c.prev AS prev,
+          x.type AS type,
+          x.amount AS amount,
+          x.date AS tx_date,
+          x.is_billed AS is_billed,
+          x.defer_to_next_statement AS defer_flag,
+          TRIM(COALESCE(x.billed_statement_date, '')) AS billed_stmt,
+          CASE WHEN x.category = '信用卡還款' THEN 1 ELSE 0 END AS is_repay,
+          CASE WHEN x.category IN ('內部轉帳', 'ATM提款', '公帳代墊報銷') THEN 1 ELSE 0 END AS is_sys,
+          CASE WHEN x.is_shared = 1 THEN 1 ELSE 0 END AS shared_raw,
+          CASE WHEN x.reimbursement_id IS NOT NULL AND TRIM(x.reimbursement_id) <> '' THEN 1 ELSE 0 END AS reimb,
+          COALESCE(x.unbilled_offset, 0) AS off,
           MAX(
             CASE
               WHEN x.is_billed = 1
@@ -1205,36 +1151,34 @@ export async function computeCreditCardsReadOnlyMetrics(
               THEN TRIM(x.billed_statement_date)
               ELSE NULL
             END
-          ) AS latest_stmt,
-          MAX(CASE WHEN x.is_billed = 1 THEN 1 ELSE 0 END) AS has_any_billed
+          ) OVER (PARTITION BY c.idx) AS latest_stmt,
+          MAX(CASE WHEN x.is_billed = 1 THEN 1 ELSE 0 END) OVER (PARTITION BY c.idx) AS has_any_billed
         FROM c
-        LEFT JOIN transactions x ON x.account_id = c.card_id
-        GROUP BY c.idx, c.card_id, c.cutoff, c.prev
+        JOIN transactions x ON x.account_id = c.card_id
       ),
       t AS (
         SELECT
-          m.idx AS idx,
-          m.latest_stmt AS latest_stmt,
-          x.type AS type,
-          x.amount AS amount,
-          x.is_billed AS is_billed,
-          TRIM(COALESCE(x.billed_statement_date, '')) AS billed_stmt,
-          CASE WHEN x.category = '信用卡還款' THEN 1 ELSE 0 END AS is_repay,
-          CASE WHEN x.category IN ('內部轉帳', 'ATM提款', '公帳代墊報銷') THEN 1 ELSE 0 END AS is_sys,
-          CASE WHEN x.is_shared = 1 THEN 1 ELSE 0 END AS shared_raw,
-          CASE WHEN x.reimbursement_id IS NOT NULL AND TRIM(x.reimbursement_id) <> '' THEN 1 ELSE 0 END AS reimb,
-          COALESCE(x.unbilled_offset, 0) AS off,
+          idx,
+          latest_stmt,
+          type,
+          amount,
+          is_billed,
+          billed_stmt,
+          is_repay,
+          is_sys,
+          shared_raw,
+          reimb,
+          off,
           CASE
-            WHEN x.defer_to_next_statement = 1 THEN 1
-            WHEN m.latest_stmt IS NOT NULL OR COALESCE(m.has_any_billed, 0) = 0 THEN
-              CASE WHEN x.is_billed = 0 THEN 1 ELSE 0 END
-            WHEN m.cutoff <> '' AND m.prev <> '' THEN
-              CASE WHEN x.date > m.cutoff THEN 1 ELSE 0 END
+            WHEN defer_flag = 1 THEN 1
+            WHEN latest_stmt IS NOT NULL OR COALESCE(has_any_billed, 0) = 0 THEN
+              CASE WHEN is_billed = 0 THEN 1 ELSE 0 END
+            WHEN cutoff <> '' AND prev <> '' THEN
+              CASE WHEN tx_date > cutoff THEN 1 ELSE 0 END
             ELSE
-              CASE WHEN x.is_billed = 0 THEN 1 ELSE 0 END
+              CASE WHEN is_billed = 0 THEN 1 ELSE 0 END
           END AS unb
-        FROM m
-        JOIN transactions x ON x.account_id = m.card_id
+        FROM base
       ),
       s AS (
         SELECT *,
@@ -1726,16 +1670,20 @@ accounts.post('/:id/reconcile', async (c) => {
 });
 
 
-// GET /accounts/balance 淨可用資金 (純唯讀批次聚合，零資料庫寫入，ADR-0023 & ADR-0046)
-accounts.get('/balance', async (c) => {
-  await ensureAccountsSchema(c.env.DB);
-  await ensureRecurringSchema(c.env.DB);
-  await ensureBudgetsSchema(c.env.DB);
-  const userId = c.get('userId');
-  const { memberUserIds } = await getUserHousehold(c.env.DB, userId);
+export async function computeBalanceSummary(
+  db: any,
+  userId: string,
+  memberUserIds: string[],
+  scope = 'all',
+  currentMonth = getTaipeiDateString().slice(0, 7),
+  precomputed?: {
+    budgetSummary?: Awaited<ReturnType<typeof computeScopedBudgets>>;
+    recurringSummary?: Awaited<ReturnType<typeof computeRecurringAmortization>>;
+    cardMetricsMap?: Map<string, CardReadOnlyMetrics>;
+    goalsRows?: Array<{ monthly_reserve: number }>;
+  }
+) {
   const placeholders = memberUserIds.map(() => '?').join(',');
-  const scope = c.req.query('scope') || 'all';
-  const currentMonth = getTaipeiDateString().slice(0, 7);
 
   let sqlCondition = `(user_id = ? OR (user_id IN (${placeholders}) AND is_joint = 1))`;
   let sqlParams: (string | number)[] = [userId, ...memberUserIds];
@@ -1748,52 +1696,63 @@ accounts.get('/balance', async (c) => {
     sqlParams = [userId];
   }
 
-  let recCondition = `((r.user_id = ? AND r.is_shared = 0) OR (r.user_id IN (${placeholders}) AND r.is_shared = 1))`;
-  let recParams: any[] = [userId, ...memberUserIds];
-  if (scope === 'household') {
-    recCondition = `r.user_id IN (${placeholders}) AND r.is_shared = 1`;
-    recParams = [...memberUserIds];
-  } else if (scope === 'personal') {
-    recCondition = `r.user_id = ? AND r.is_shared = 0`;
-    recParams = [userId];
-  }
-
+  // ADR-0051: 移除未使用的 recurring_items 廢查詢，並支援複用預計算結果
   const batchQueries: any[] = [
-    c.env.DB.prepare(`SELECT * FROM accounts WHERE ${sqlCondition}`).bind(...sqlParams),
-    c.env.DB.prepare(`SELECT amount, cycle FROM recurring_items r WHERE ${recCondition} AND type = 'expense'`).bind(...recParams),
+    db.prepare(`SELECT id, type, balance, unbilled, is_reserve, parent_account_id, statement_day, last_rollover_at FROM accounts WHERE ${sqlCondition}`).bind(...sqlParams),
   ];
 
-  if (scope === 'household') {
+  const needPersonalCards = scope === 'household';
+  const needGoals = scope !== 'household' && !precomputed?.goalsRows;
+
+  if (needPersonalCards) {
     batchQueries.push(
-      c.env.DB.prepare(
+      db.prepare(
         `SELECT id, balance, unbilled, statement_day, last_rollover_at FROM accounts WHERE user_id IN (${placeholders}) AND is_joint = 0 AND type = 'credit_card'`
       ).bind(...memberUserIds)
     );
-  } else {
+  } else if (needGoals) {
     const goalsCondition = scope === 'personal' ? 'user_id = ?' : `user_id IN (${placeholders})`;
     const goalsParams = scope === 'personal' ? [userId] : memberUserIds;
     batchQueries.push(
-      c.env.DB.prepare(`SELECT monthly_reserve FROM goals WHERE ${goalsCondition}`).bind(...goalsParams)
+      db.prepare(`SELECT monthly_reserve FROM goals WHERE ${goalsCondition}`).bind(...goalsParams)
     );
   }
 
   const [batchResults, budgetSummary, recurringSummary] = await Promise.all([
-    c.env.DB.batch(batchQueries),
-    computeScopedBudgets(c.env.DB, userId, memberUserIds, currentMonth, scope),
-    computeRecurringAmortization(c.env.DB, userId, memberUserIds, scope),
+    db.batch(batchQueries),
+    precomputed?.budgetSummary
+      ? Promise.resolve(precomputed.budgetSummary)
+      : computeScopedBudgets(db, userId, memberUserIds, currentMonth, scope),
+    precomputed?.recurringSummary
+      ? Promise.resolve(precomputed.recurringSummary)
+      : computeRecurringAmortization(db, userId, memberUserIds, scope),
   ]);
-  const accs = (batchResults[0].results || []) as Array<{ id: string; type: string; balance: number; unbilled: number; is_reserve?: number; parent_account_id?: string | null; statement_day?: number | null; last_rollover_at?: string | null }>;
-  const thirdRows = (batchResults[2]?.results || []) as any[];
 
-  const personalCardsForHousehold = scope === 'household'
-    ? (thirdRows as Array<{ id: string; balance: number; unbilled: number; statement_day?: number | null; last_rollover_at?: string | null }>)
+  const accs = (batchResults[0].results || []) as Array<{ id: string; type: string; balance: number; unbilled: number; is_reserve?: number; parent_account_id?: string | null; statement_day?: number | null; last_rollover_at?: string | null }>;
+  const secondRows = (batchResults[1]?.results || []) as any[];
+
+  const personalCardsForHousehold = needPersonalCards
+    ? (secondRows as Array<{ id: string; balance: number; unbilled: number; statement_day?: number | null; last_rollover_at?: string | null }>)
     : [];
 
   const allCardsToCompute = [
     ...accs.filter(a => a.type === 'credit_card'),
     ...personalCardsForHousehold,
   ];
-  const cardMetricsMap = await computeCreditCardsReadOnlyMetrics(c.env.DB, allCardsToCompute);
+
+  let cardMetricsMap: Map<string, CardReadOnlyMetrics>;
+  if (precomputed?.cardMetricsMap) {
+    const missing = allCardsToCompute.filter(c => !precomputed.cardMetricsMap!.has(c.id));
+    if (missing.length > 0) {
+      const extra = await computeCreditCardsReadOnlyMetrics(db, missing);
+      cardMetricsMap = new Map(precomputed.cardMetricsMap);
+      for (const [k, v] of extra.entries()) cardMetricsMap.set(k, v);
+    } else {
+      cardMetricsMap = precomputed.cardMetricsMap;
+    }
+  } else {
+    cardMetricsMap = await computeCreditCardsReadOnlyMetrics(db, allCardsToCompute);
+  }
 
   for (const acc of accs) {
     if (acc.type === 'credit_card') {
@@ -1818,7 +1777,6 @@ accounts.get('/balance', async (c) => {
   let ccBilled = accs.filter(a => a.type === 'credit_card').reduce((s, a) => s + (a.balance || 0), 0);
   let ccUnbilled = accs.filter(a => a.type === 'credit_card').reduce((s, a) => s + (a.unbilled || 0), 0);
 
-  // ADR 0015 & ADR 0029 精準會計責任法：在公帳視角下，加總全體成員個人私卡上尚未報銷沖帳的家庭代墊公帳欠款
   if (scope === 'household') {
     for (const card of personalCardsForHousehold) {
       const m = cardMetricsMap.get(card.id);
@@ -1842,20 +1800,17 @@ accounts.get('/balance', async (c) => {
   const annualFixedTotal = recurringSummary.annual_total_expense;
   const annualFixedRemaining = recurringSummary.annual_remaining_expense;
 
+  const goalsList = precomputed?.goalsRows ?? (scope !== 'household' ? (secondRows as Array<{ monthly_reserve: number }>) : []);
   const monthlyGoals = scope !== 'household'
-    ? (thirdRows as Array<{ monthly_reserve: number }>).reduce((s, g) => s + (g.monthly_reserve || 0), 0)
+    ? goalsList.reduce((s, g) => s + (g.monthly_reserve || 0), 0)
     : 0;
 
   const monthlyBudget = budgetSummary.effective_total_budget;
   const monthSpent = budgetSummary.total_spent;
   const remainingBudget = budgetSummary.remaining_budget;
 
-  // ADR-0047 & ADR-0048：
-  // 1. 預留金帳戶專款專用 (reserveBankTotal 從可自由動用之可支配現金中隔離扣除)
-  // 2. 扣除「本月尚需預留之未繳週期支出 (remainingMonthlyFixed，含預留不足往後平攤追補額 catchupMonthlyAdd)」
   const disposable = (available - reserveBankTotal) - remainingMonthlyFixed - monthlyGoals - remainingBudget;
-  return c.json({
-    success: true,
+  return {
     data: {
       cashTotal,
       bankTotal,
@@ -1880,7 +1835,19 @@ accounts.get('/balance', async (c) => {
       remainingBudget,
       disposable,
     },
-  });
+    cardMetricsMap,
+  };
+}
+
+// GET /accounts/balance 淨可用資金 (純唯讀批次聚合，零資料庫寫入，ADR-0023 & ADR-0046)
+accounts.get('/balance', async (c) => {
+  await ensureAccountsSchema(c.env.DB);
+  const userId = c.get('userId');
+  const { memberUserIds } = await getUserHousehold(c.env.DB, userId);
+  const scope = c.req.query('scope') || 'all';
+  const currentMonth = getTaipeiDateString().slice(0, 7);
+  const { data } = await computeBalanceSummary(c.env.DB, userId, memberUserIds, scope, currentMonth);
+  return c.json({ success: true, data });
 });
 
 

@@ -164,9 +164,11 @@ transactions.get('/', async (c) => {
   const rows = await c.env.DB.prepare(sql).bind(...params).all();
   const results = (rows.results || []) as any[];
 
-  // 動態反推當下帳戶餘額（#262）：僅針對銀行存款與現金錢包，且嚴格脫敏隱藏伴侶個人私帳帳戶餘額
+  // 動態反推當下帳戶餘額（#262, ADR-0051）：僅針對銀行存款與現金錢包，且嚴格脫敏隱藏伴侶個人私帳帳戶餘額
+  // ADR-0051：以 SQL 範圍聚合計算「本頁最新日期之後」之淨變動基準值，僅拉取本頁日期區間明細，嚴禁靜態餘額快照
   const eligibleAccountBalances = new Map<string, number>();
   let minEligibleDate: string | null = null;
+  let maxEligibleDate: string | null = null;
   for (const r of results) {
     const isEligibleType = r.account_type === 'bank' || r.account_type === 'cash';
     const isEligibleOwner = Number(r.account_is_joint) === 1 || r._account_user_id === userId;
@@ -174,24 +176,41 @@ transactions.get('/', async (c) => {
       if (!eligibleAccountBalances.has(r.account_id)) {
         eligibleAccountBalances.set(r.account_id, Number(r._account_current_balance || 0));
       }
-      if (r.date && (!minEligibleDate || r.date < minEligibleDate)) {
-        minEligibleDate = r.date;
+      if (r.date) {
+        if (!minEligibleDate || r.date < minEligibleDate) minEligibleDate = r.date;
+        if (!maxEligibleDate || r.date > maxEligibleDate) maxEligibleDate = r.date;
       }
     }
   }
 
   const balanceAfterByTxId = new Map<string, number>();
-  if (eligibleAccountBalances.size > 0 && minEligibleDate) {
+  if (eligibleAccountBalances.size > 0 && minEligibleDate && maxEligibleDate) {
     const accIds = Array.from(eligibleAccountBalances.keys());
     const accPlaceholders = accIds.map(() => '?').join(',');
-    const timelineRows = await c.env.DB.prepare(
-      `SELECT id, account_id, type, amount FROM transactions
-       WHERE account_id IN (${accPlaceholders}) AND date >= ?
-       ORDER BY account_id ASC, date DESC, created_at DESC, id DESC`
-    ).bind(...accIds, minEligibleDate).all();
+    const [afterAggRes, windowRes] = await c.env.DB.batch([
+      c.env.DB.prepare(
+        `SELECT account_id,
+                COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE -amount END), 0) AS net_after
+         FROM transactions
+         WHERE account_id IN (${accPlaceholders}) AND date > ?
+         GROUP BY account_id`
+      ).bind(...accIds, maxEligibleDate),
+      c.env.DB.prepare(
+        `SELECT id, account_id, type, amount FROM transactions
+         WHERE account_id IN (${accPlaceholders}) AND date >= ? AND date <= ?
+         ORDER BY account_id ASC, date DESC, created_at DESC, id DESC`
+      ).bind(...accIds, minEligibleDate, maxEligibleDate),
+    ]);
 
     const runningByAccount = new Map<string, number>(eligibleAccountBalances);
-    for (const tr of (timelineRows.results || []) as any[]) {
+    for (const agg of (afterAggRes.results || []) as Array<{ account_id: string; net_after: number }>) {
+      const cur = runningByAccount.get(agg.account_id);
+      if (cur !== undefined) {
+        runningByAccount.set(agg.account_id, cur - Number(agg.net_after || 0));
+      }
+    }
+
+    for (const tr of (windowRes.results || []) as any[]) {
       const cur = runningByAccount.get(tr.account_id);
       if (cur === undefined) continue;
       const normalized = Math.round(cur * 100) / 100;

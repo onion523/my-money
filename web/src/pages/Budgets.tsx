@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react'
 import {
   txApi,
   budgetsApi,
+  getCachedEnvelope,
   TOTAL_BUDGET_CATEGORY,
   CategorySummary,
   BudgetWithSpent,
@@ -52,19 +53,35 @@ export default function Budgets() {
   const [submittingBudget, setSubmittingBudget] = useState(false)
 
   const loadData = async (month: string = currentMonth, currentScope: 'all' | 'household' | 'personal' = scope) => {
+    const q = new URLSearchParams()
+    if (month) q.set('month', month)
+    if (currentScope) q.set('scope', currentScope)
+    const cachedEnv = getCachedEnvelope<BudgetWithSpent[]>(`/budgets?${q.toString()}`)
+    if (cachedEnv && cachedEnv.summary) {
+      setBudgets(cachedEnv.data || [])
+      setBudgetSummary(cachedEnv.summary)
+      if (Array.isArray(cachedEnv.summary.category_spending)) {
+        setCatSummary(cachedEnv.summary.category_spending)
+      }
+      setLoading(false)
+    }
+
     try {
-      setLoading(true)
+      if (!cachedEnv) setLoading(true)
       setLoadError(null)
-      const [sum, budsRes] = await Promise.all([
-        txApi.summary(month, currentScope),
-        budgetsApi.listWithSummary(month, currentScope),
-      ])
-      setCatSummary(sum)
+      // ADR-0051: GET /budgets summary 直接內含 category_spending，消除重複呼叫 txApi.summary
+      const budsRes = await budgetsApi.listWithSummary(month, currentScope)
       setBudgets(budsRes.items)
       setBudgetSummary(budsRes.summary)
+      if (Array.isArray(budsRes.summary.category_spending)) {
+        setCatSummary(budsRes.summary.category_spending)
+      } else {
+        const sum = await txApi.summary(month, currentScope)
+        setCatSummary(sum)
+      }
     } catch (e: any) {
       console.error('Failed to load budgets data:', e)
-      setLoadError(e.message || '預算資料載入失敗，請檢查連線')
+      if (!cachedEnv) setLoadError(e.message || '預算資料載入失敗，請檢查連線')
     } finally {
       setLoading(false)
     }

@@ -13,27 +13,10 @@ forecast.use('*', authMiddleware);
 
 const CYCLE_MONTHS: Record<string, number> = { weekly: 0.25, monthly: 1, bimonthly: 2, quarterly: 3, semiannual: 6, annual: 12 };
 
-let forecastSchemaMigrated = false;
-let forecastMigratePromise: Promise<void> | null = null;
+import { ensureSchemaReady } from '../db/schemaGate';
+
 export async function ensureForecastSchema(db: any) {
-  if (forecastSchemaMigrated) return;
-  if (!forecastMigratePromise) {
-    forecastMigratePromise = (async () => {
-      try {
-        await db.prepare(`
-          CREATE TABLE IF NOT EXISTS forecast_settled_events (
-            event_key TEXT PRIMARY KEY,
-            user_id TEXT NOT NULL,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-          )
-        `).run();
-      } catch (_) {}
-      forecastSchemaMigrated = true;
-    })().finally(() => {
-      forecastMigratePromise = null;
-    });
-  }
-  await forecastMigratePromise;
+  await ensureSchemaReady(db);
 }
 
 export interface ForecastEvent {
@@ -390,12 +373,12 @@ async function getForecastStartingBalance(
     sqlParams = [userId];
   }
 
-  const [allAccounts, cardRows] = await Promise.all([
-    db.prepare(`SELECT * FROM accounts WHERE ${sqlCondition}`).bind(...sqlParams).all(),
+  const [allAccounts, cardRows] = await db.batch([
+    db.prepare(`SELECT type, balance FROM accounts WHERE ${sqlCondition} AND type IN ('cash', 'bank')`).bind(...sqlParams),
     // 信用卡：依視角計算歸屬本視角之「已出帳 (balance)」與「未出帳 (unbilled)」
     db.prepare(
       `SELECT id, user_id, name, balance, unbilled, is_joint, statement_day, payment_due_day, last_rollover_at FROM accounts WHERE type = 'credit_card' AND (user_id = ? OR user_id IN (${placeholders}))`
-    ).bind(userId, ...memberUserIds).all(),
+    ).bind(userId, ...memberUserIds),
   ]);
   const accList = allAccounts.results as Array<{ type: string; balance: number }>;
   const cashTotal = accList.filter(a => a.type === 'cash').reduce((s, a) => s + (a.balance || 0), 0);

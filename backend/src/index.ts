@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { etag, RETAINED_304_HEADERS } from 'hono/etag';
 import type { Env } from './types';
+import { serverTimingMiddleware } from './middleware/serverTiming';
 import auth from './handlers/auth';
 import passkey from './handlers/passkey';
 import oauth, { buildOAuthMetadata, buildProtectedResourceMetadata } from './handlers/oauth';
@@ -16,6 +17,7 @@ import exportRouter from './handlers/export';
 import households from './handlers/households';
 import bot from './handlers/bot';
 import quickPresets from './handlers/quickPresets';
+import dashboard from './handlers/dashboard';
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -27,7 +29,7 @@ function resolveAllowOrigin(origin?: string | null): string {
 app.use('*', cors({
   origin: (origin) => resolveAllowOrigin(origin),
   allowHeaders: ['Content-Type', 'Authorization', 'If-None-Match', 'DPoP', 'Mcp-Session-Id', 'MCP-Protocol-Version'],
-  exposeHeaders: ['ETag', 'Date', 'WWW-Authenticate', 'Mcp-Session-Id'],
+  exposeHeaders: ['ETag', 'Date', 'WWW-Authenticate', 'Mcp-Session-Id', 'Server-Timing'],
   allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
 }));
 
@@ -38,8 +40,12 @@ app.use('*', etag({
     'access-control-allow-origin',
     'access-control-expose-headers',
     'access-control-allow-credentials',
+    'server-timing',
   ],
 }));
+
+// ADR-0051: 輕量 Server-Timing 可觀測性標頭
+app.use('*', serverTimingMiddleware());
 
 // Health check
 app.get('/health', (c) => c.json({ ok: true, ts: Date.now() }));
@@ -62,6 +68,7 @@ app.route('/export', exportRouter);
 app.route('/households', households);
 app.route('/bot', bot);
 app.route('/quick-presets', quickPresets);
+app.route('/dashboard', dashboard);
 
 // 404
 app.notFound((c) => c.json({ success: false, error: 'Not found' }, 404));

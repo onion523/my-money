@@ -14,45 +14,10 @@ import { authMiddleware, base64urlDecode, base64urlEncode, createJWT, generateId
 const CHALLENGE_TTL_SECONDS = 5 * 60;
 const SUPPORTED_ALGS = [-7, -257]; // ES256, RS256
 
-const passkeySchemaReady = new WeakSet<object>();
+import { ensureSchemaReady } from '../db/schemaGate';
 
 export async function ensurePasskeySchema(db: D1Database): Promise<void> {
-  if (passkeySchemaReady.has(db as unknown as object)) return;
-  const stmts = [
-    `CREATE TABLE IF NOT EXISTS passkeys (
-      id TEXT PRIMARY KEY,
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      credential_id TEXT NOT NULL UNIQUE,
-      public_key TEXT NOT NULL,
-      sign_count INTEGER NOT NULL DEFAULT 0,
-      transports TEXT,
-      name TEXT NOT NULL DEFAULT 'Passkey',
-      created_at INTEGER NOT NULL,
-      last_used_at INTEGER
-    )`,
-    `CREATE INDEX IF NOT EXISTS idx_passkeys_user ON passkeys(user_id)`,
-    `CREATE TABLE IF NOT EXISTS webauthn_challenges (
-      challenge TEXT PRIMARY KEY,
-      purpose TEXT NOT NULL CHECK(purpose IN ('register', 'login')),
-      user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
-      expires_at INTEGER NOT NULL,
-      used_at INTEGER
-    )`,
-  ];
-  for (const sql of stmts) {
-    await db.prepare(sql).run();
-  }
-  try {
-    await db.prepare('ALTER TABLE users ADD COLUMN webauthn_user_id TEXT').run();
-  } catch {
-    // 欄位已存在時忽略
-  }
-  try {
-    await db.prepare('ALTER TABLE webauthn_challenges ADD COLUMN used_at INTEGER').run();
-  } catch {
-    // 欄位已存在時忽略
-  }
-  passkeySchemaReady.add(db as unknown as object);
+  await ensureSchemaReady(db);
 }
 
 export function getWebAuthnConfig(env: Env): { rpID: string; origin: string; rpName: string } {

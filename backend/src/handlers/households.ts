@@ -59,20 +59,22 @@ households.get('/current', async (c) => {
     return c.json({ success: true, data: { household: null, members: [], myRole: null } });
   }
 
-  const membersResult = await c.env.DB.prepare(`
-    SELECT hm.id, hm.household_id, hm.user_id, hm.role, hm.joined_at, u.name, u.email
-    FROM household_members hm
-    JOIN users u ON hm.user_id = u.id
-    WHERE hm.household_id = ?
-    ORDER BY hm.role DESC, hm.joined_at ASC
-  `).bind(household.id).all();
+  const [membersResult, invResult] = await c.env.DB.batch([
+    c.env.DB.prepare(`
+      SELECT hm.id, hm.household_id, hm.user_id, hm.role, hm.joined_at, u.name, u.email
+      FROM household_members hm
+      JOIN users u ON hm.user_id = u.id
+      WHERE hm.household_id = ?
+      ORDER BY hm.role DESC, hm.joined_at ASC
+    `).bind(household.id),
+    c.env.DB.prepare(`
+      SELECT code, expires_at FROM household_invitations
+      WHERE household_id = ? AND expires_at > datetime('now')
+      ORDER BY created_at DESC LIMIT 1
+    `).bind(household.id),
+  ]);
 
-  // Active invitation if any
-  const inv = await c.env.DB.prepare(`
-    SELECT code, expires_at FROM household_invitations
-    WHERE household_id = ? AND expires_at > datetime('now')
-    ORDER BY created_at DESC LIMIT 1
-  `).bind(household.id).first<{ code: string; expires_at: string }>();
+  const inv = ((invResult.results || [])[0] as { code: string; expires_at: string } | undefined) || null;
 
   return c.json({
     success: true,
@@ -80,7 +82,7 @@ households.get('/current', async (c) => {
       household,
       members: membersResult.results,
       myRole: myRole || 'member',
-      activeInvitation: inv || null,
+      activeInvitation: inv,
     }
   });
 });
@@ -266,24 +268,40 @@ households.delete('/members/:targetUserId', async (c) => {
 });
 
 
-// GET /households/advances (家庭代墊款待報銷統計與明細 — 批次查詢聚合)
+// GET /households/advances (家庭代墊款待報銷統計與明細 — 批次查詢聚合 + ADR-0051 已報銷歷史分頁)
 households.get('/advances', async (c) => {
   await ensureAccountsSchema(c.env.DB);
   const userId = c.get('userId');
   const { household, memberUserIds } = await getUserHousehold(c.env.DB, userId);
   if (!household) return c.json({ success: true, data: [] });
 
+  const rawLimit = c.req.query('history_limit');
+  const rawOffset = c.req.query('history_offset');
+  const historyLimit = Math.min(Math.max(parseInt(rawLimit || '50', 10) || 50, 1), 200);
+  const historyOffset = Math.max(parseInt(rawOffset || '0', 10) || 0, 0);
+  const rnStart = historyOffset + 1;
+  const rnEnd = historyOffset + historyLimit;
+
   const placeholders = memberUserIds.map(() => '?').join(',');
 
-  const [membersResult, allSharedPersonalTxs, allReimbIncomes, allReceivingAccounts] = await c.env.DB.batch([
+  const [
+    membersResult,
+    unsettledTxsRes,
+    advAggRes,
+    reimbAggRes,
+    settledPageRes,
+    reimbPageRes,
+    allReceivingAccounts,
+  ] = await c.env.DB.batch([
     c.env.DB.prepare(`
       SELECT hm.user_id, u.name, u.email
       FROM household_members hm
       JOIN users u ON hm.user_id = u.id
       WHERE hm.household_id = ?
     `).bind(household.id),
+    // 待報銷明細維持全量回傳以確保即時對帳 100% 精準
     c.env.DB.prepare(`
-      SELECT t.id, t.user_id, t.date, t.created_at, t.category, t.note, t.amount, t.type, t.reimbursement_id,
+      SELECT t.id, t.user_id, t.date, t.created_at, t.category, t.note, t.amount, t.type,
              t.is_billed, t.defer_to_next_statement,
              COALESCE(a.name, '個人帳戶') as account_name, COALESCE(a.type, 'other') as account_type
       FROM transactions t
@@ -292,17 +310,83 @@ households.get('/advances', async (c) => {
         AND t.is_shared = 1
         AND (a.is_joint = 0 OR a.is_joint IS NULL)
         AND t.category NOT IN ('信用卡還款', '內部轉帳', 'ATM提款', '公帳代墊報銷')
+        AND (t.reimbursement_id IS NULL OR TRIM(t.reimbursement_id) = '')
       ORDER BY t.date DESC, t.created_at DESC, t.rowid DESC
     `).bind(...memberUserIds),
+    // SQL 端精準聚合每位成員之累計墊付總額、共同基金關聯已結清淨額與已結清總筆數
     c.env.DB.prepare(`
-      SELECT t.id, t.user_id, t.account_id, t.date, t.created_at, t.amount, t.note, t.type, COALESCE(a.name, '個人帳戶') as account_name
+      SELECT
+        t.user_id,
+        COALESCE(SUM(CASE WHEN t.type = 'expense' THEN t.amount ELSE -t.amount END), 0) AS total_advanced,
+        COALESCE(SUM(
+          CASE
+            WHEN t.reimbursement_id IS NOT NULL AND TRIM(t.reimbursement_id) != '' AND t.reimbursement_id != 'EXTERNAL_SETTLED'
+            THEN (CASE WHEN t.type = 'expense' THEN t.amount ELSE -t.amount END)
+            ELSE 0
+          END
+        ), 0) AS linked_total,
+        COALESCE(SUM(
+          CASE WHEN t.reimbursement_id IS NOT NULL AND TRIM(t.reimbursement_id) != '' THEN 1 ELSE 0 END
+        ), 0) AS settled_total
+      FROM transactions t
+      LEFT JOIN accounts a ON t.account_id = a.id
+      WHERE t.user_id IN (${placeholders})
+        AND t.is_shared = 1
+        AND (a.is_joint = 0 OR a.is_joint IS NULL)
+        AND t.category NOT IN ('信用卡還款', '內部轉帳', 'ATM提款', '公帳代墊報銷')
+      GROUP BY t.user_id
+    `).bind(...memberUserIds),
+    // SQL 端精準聚合每位成員之累計共同基金淨撥款總額與歷史報銷單總筆數
+    c.env.DB.prepare(`
+      SELECT
+        t.user_id,
+        COALESCE(SUM(CASE WHEN t.type = 'expense' THEN -t.amount ELSE t.amount END), 0) AS total_reimbursed,
+        COUNT(*) AS reimbursement_total
       FROM transactions t
       LEFT JOIN accounts a ON t.account_id = a.id
       WHERE t.user_id IN (${placeholders})
         AND t.category = '公帳代墊報銷'
         AND (a.is_joint = 0 OR a.is_joint IS NULL)
-      ORDER BY t.date DESC, t.created_at DESC, t.rowid DESC
+      GROUP BY t.user_id
     `).bind(...memberUserIds),
+    // 已結清代墊歷史（分頁，每位成員各取 [rnStart, rnEnd]）
+    c.env.DB.prepare(`
+      WITH ranked AS (
+        SELECT t.id, t.user_id, t.date, t.created_at, t.category, t.note, t.amount, t.type, t.reimbursement_id,
+               t.is_billed, t.defer_to_next_statement,
+               COALESCE(a.name, '個人帳戶') as account_name, COALESCE(a.type, 'other') as account_type,
+               ROW_NUMBER() OVER (PARTITION BY t.user_id ORDER BY t.date DESC, t.created_at DESC, t.rowid DESC) AS rn
+        FROM transactions t
+        LEFT JOIN accounts a ON t.account_id = a.id
+        WHERE t.user_id IN (${placeholders})
+          AND t.is_shared = 1
+          AND (a.is_joint = 0 OR a.is_joint IS NULL)
+          AND t.category NOT IN ('信用卡還款', '內部轉帳', 'ATM提款', '公帳代墊報銷')
+          AND t.reimbursement_id IS NOT NULL AND TRIM(t.reimbursement_id) != ''
+      )
+      SELECT id, user_id, date, created_at, category, note, amount, type, reimbursement_id,
+             is_billed, defer_to_next_statement, account_name, account_type
+      FROM ranked
+      WHERE rn >= ? AND rn <= ?
+      ORDER BY rn ASC
+    `).bind(...memberUserIds, rnStart, rnEnd),
+    // 歷史報銷紀錄（分頁，每位成員各取 [rnStart, rnEnd]）
+    c.env.DB.prepare(`
+      WITH ranked AS (
+        SELECT t.id, t.user_id, t.account_id, t.date, t.created_at, t.amount, t.note, t.type,
+               COALESCE(a.name, '個人帳戶') as account_name,
+               ROW_NUMBER() OVER (PARTITION BY t.user_id ORDER BY t.date DESC, t.created_at DESC, t.rowid DESC) AS rn
+        FROM transactions t
+        LEFT JOIN accounts a ON t.account_id = a.id
+        WHERE t.user_id IN (${placeholders})
+          AND t.category = '公帳代墊報銷'
+          AND (a.is_joint = 0 OR a.is_joint IS NULL)
+      )
+      SELECT id, user_id, account_id, date, created_at, amount, note, type, account_name
+      FROM ranked
+      WHERE rn >= ? AND rn <= ?
+      ORDER BY rn ASC
+    `).bind(...memberUserIds, rnStart, rnEnd),
     c.env.DB.prepare(`
       SELECT id, user_id, name, type
       FROM accounts
@@ -312,63 +396,59 @@ households.get('/advances', async (c) => {
   ]);
 
   const members = (membersResult.results as any[]) || [];
-  const txRows = (allSharedPersonalTxs.results as any[]) || [];
-  const reimbRows = (allReimbIncomes.results as any[]) || [];
+  const unsettledRows = (unsettledTxsRes.results as any[]) || [];
+  const advAggMap = new Map(((advAggRes.results as any[]) || []).map((r) => [r.user_id, r]));
+  const reimbAggMap = new Map(((reimbAggRes.results as any[]) || []).map((r) => [r.user_id, r]));
+  const settledRows = (settledPageRes.results as any[]) || [];
+  const reimbRows = (reimbPageRes.results as any[]) || [];
   const recvAccRows = (allReceivingAccounts.results as any[]) || [];
 
   const advances = members.map((m) => {
-    const myTxs = txRows.filter(r => r.user_id === m.user_id);
-    const myReimbs = reimbRows.filter(r => r.user_id === m.user_id);
+    const advAgg = advAggMap.get(m.user_id);
+    const reimbAgg = reimbAggMap.get(m.user_id);
     const myRecvAccs = recvAccRows
       .filter(r => r.user_id === m.user_id)
       .map(({ id, name, type }) => ({ id, name, type }));
 
-    // 累計公帳墊付：支出為正、退款/刷退為負之淨額
-    const totalAdvanced = myTxs.reduce((s, r) => s + (r.type === 'expense' ? Number(r.amount || 0) : -Number(r.amount || 0)), 0);
-    // 累計共同基金淨撥款報銷總額（正向撥款 income 為正、反向繳回共同基金 expense 為負）
-    const totalReimbursed = myReimbs.reduce((s, r) => s + (r.type === 'expense' ? -Number(r.amount || 0) : Number(r.amount || 0)), 0);
+    const totalAdvanced = Number(advAgg?.total_advanced || 0);
+    const linkedTotal = Number(advAgg?.linked_total || 0);
+    const settledTotal = Number(advAgg?.settled_total || 0);
+    const totalReimbursed = Number(reimbAgg?.total_reimbursed || 0);
+    const reimbursementTotal = Number(reimbAgg?.reimbursement_total || 0);
 
-    // 待報銷明細（未結清項目，包含未結清支出與退款抵扣）
-    const advanceItems = myTxs
-      .filter(r => !r.reimbursement_id || String(r.reimbursement_id).trim() === '')
+    const advanceItems = unsettledRows
+      .filter(r => r.user_id === m.user_id)
       .map(({ id, date, created_at, category, note, amount, account_name, account_type, type, is_billed, defer_to_next_statement }) => ({
         id, date, created_at, category, note, amount, account_name, account_type, type,
         is_billed: Number(is_billed || 0),
         defer_to_next_statement: Number(defer_to_next_statement || 0)
       }));
 
-    // 已結清明細（已報銷項目）
-    const settledItems = myTxs
-      .filter(r => r.reimbursement_id && String(r.reimbursement_id).trim() !== '')
+    const settledItems = settledRows
+      .filter(r => r.user_id === m.user_id)
       .map(({ id, date, created_at, category, note, amount, account_name, account_type, type, reimbursement_id, is_billed, defer_to_next_statement }) => ({
         id, date, created_at, category, note, amount, account_name, account_type, type, reimbursement_id,
         is_billed: Number(is_billed || 0),
         defer_to_next_statement: Number(defer_to_next_statement || 0)
       }));
 
-    // 共同基金撥款關聯之已結清項目淨加總（排除 EXTERNAL_SETTLED 已額外處理項目，確保溢撥預收計算精準）
-    const linkedTotal = settledItems
-      .filter(it => it.reimbursement_id !== 'EXTERNAL_SETTLED')
-      .reduce((s, it) => s + (it.type === 'expense' ? Number(it.amount || 0) : -Number(it.amount || 0)), 0);
-
-    // 待報銷總額（明細實報實銷：待報銷支出 － 待報銷退款）
     const pendingReimburse = advanceItems.reduce((s, it) => s + (it.type === 'expense' ? Number(it.amount || 0) : -Number(it.amount || 0)), 0);
-
-    // 若歷史撥款大於已結清明細淨額，差額為公帳預收/溢撥款
     const unlinkedReimbursed = Math.max(0, totalReimbursed - linkedTotal);
 
-    const reimbursementItems = myReimbs.map(({ id, user_id, account_id, date, created_at, amount, note, type, account_name }) => ({
-      id,
-      user_id,
-      account_id,
-      date,
-      created_at,
-      amount,
-      note,
-      type,
-      direction: type === 'expense' ? 'return' : 'disburse',
-      account_name,
-    }));
+    const reimbursementItems = reimbRows
+      .filter(r => r.user_id === m.user_id)
+      .map(({ id, user_id, account_id, date, created_at, amount, note, type, account_name }) => ({
+        id,
+        user_id,
+        account_id,
+        date,
+        created_at,
+        amount,
+        note,
+        type,
+        direction: type === 'expense' ? 'return' : 'disburse',
+        account_name,
+      }));
 
     return {
       user_id: m.user_id,
@@ -381,7 +461,11 @@ households.get('/advances', async (c) => {
       pending_reimburse: pendingReimburse,
       advance_items: advanceItems,
       settled_items: settledItems,
+      settled_total: settledTotal,
+      settled_has_more: historyOffset + settledItems.length < settledTotal,
       reimbursement_items: reimbursementItems,
+      reimbursement_total: reimbursementTotal,
+      reimbursement_has_more: historyOffset + reimbursementItems.length < reimbursementTotal,
       receiving_accounts: myRecvAccs
     };
   });

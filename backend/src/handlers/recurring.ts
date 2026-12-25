@@ -72,61 +72,10 @@ function resolveRecurringCategory(
   return { ok: true, category: trimmed };
 }
 
-let recurringMigrated = false;
-let recurringMigratePromise: Promise<void> | null = null;
+import { ensureSchemaReady } from '../db/schemaGate';
+
 export async function ensureRecurringSchema(db: any) {
-  if (recurringMigrated) return;
-  if (!recurringMigratePromise) {
-    recurringMigratePromise = (async () => {
-      try {
-        await db.prepare('ALTER TABLE recurring_items ADD COLUMN month_of_cycle INTEGER NOT NULL DEFAULT 1').run();
-      } catch (_) {}
-      try {
-        await db.prepare('ALTER TABLE recurring_items ADD COLUMN is_shared INTEGER NOT NULL DEFAULT 0').run();
-        // 自動平滑升級：若先前已綁定家庭共同帳戶 (is_joint = 1)，自動升級為公帳 (is_shared = 1)
-        await db.prepare(`
-          UPDATE recurring_items
-          SET is_shared = 1
-          WHERE account_id IN (SELECT id FROM accounts WHERE is_joint = 1)
-        `).run();
-      } catch (_) {}
-      try {
-        await db.prepare("ALTER TABLE recurring_items ADD COLUMN category TEXT NOT NULL DEFAULT '其他'").run();
-      } catch (_) {}
-      try {
-        const tableInfo = await db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='recurring_items'").first();
-        if (tableInfo && tableInfo.sql && !tableInfo.sql.includes("'weekly'")) {
-          await db.prepare("PRAGMA foreign_keys = OFF").run();
-          await db.prepare(`CREATE TABLE IF NOT EXISTS recurring_items_new (
-            id TEXT PRIMARY KEY,
-            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
-            name TEXT NOT NULL,
-            type TEXT NOT NULL CHECK(type IN ('income', 'expense')),
-            category TEXT NOT NULL DEFAULT '其他',
-            amount REAL NOT NULL,
-            cycle TEXT NOT NULL CHECK(cycle IN ('weekly', 'monthly', 'bimonthly', 'quarterly', 'semiannual', 'annual')),
-            day_of_cycle INTEGER NOT NULL DEFAULT 1,
-            month_of_cycle INTEGER NOT NULL DEFAULT 1,
-            is_shared INTEGER NOT NULL DEFAULT 0,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-          )`).run();
-          await db.prepare(`INSERT OR IGNORE INTO recurring_items_new (id, user_id, account_id, name, type, category, amount, cycle, day_of_cycle, month_of_cycle, is_shared, created_at)
-            SELECT id, user_id, account_id, name, type, COALESCE(category, '其他'), amount, cycle, COALESCE(day_of_cycle, 1), COALESCE(month_of_cycle, 1), COALESCE(is_shared, 0), created_at FROM recurring_items`).run();
-          await db.prepare(`DROP TABLE recurring_items`).run();
-          await db.prepare(`ALTER TABLE recurring_items_new RENAME TO recurring_items`).run();
-          await db.prepare(`CREATE INDEX IF NOT EXISTS idx_recurring_user ON recurring_items(user_id)`).run();
-          await db.prepare("PRAGMA foreign_keys = ON").run();
-        }
-      } catch (err) {
-        console.error('Migration recurring_items check constraint error:', err);
-      }
-      recurringMigrated = true;
-    })().finally(() => {
-      recurringMigratePromise = null;
-    });
-  }
-  await recurringMigratePromise;
+  await ensureSchemaReady(db);
 }
 
 export interface EnrichedRecurringItem extends RecurringItem {
@@ -262,7 +211,7 @@ export async function computeRecurringAmortization(
     txScopeParams = [userId];
   }
 
-  const [recRowsRes, txRowsRes, settledRowsRes, reserveRowRes] = await Promise.all([
+  const [recRowsRes, txRowsRes, settledRowsRes, reserveRowRes] = await db.batch([
     db.prepare(`
       SELECT r.*, a.name as account_name, a.is_joint as account_is_joint, u.name as user_name
       FROM recurring_items r
@@ -270,30 +219,29 @@ export async function computeRecurringAmortization(
       LEFT JOIN users u ON r.user_id = u.id
       WHERE ${sqlCondition}
       ORDER BY r.created_at ASC
-    `).bind(...sqlParams).all(),
+    `).bind(...sqlParams),
     db.prepare(`
-      SELECT id, user_id, type, amount, note, date, is_shared
+      SELECT user_id, type, amount, note, date, is_shared
       FROM transactions
       WHERE ${txScopeCond}
         AND date >= ? AND date <= ?
         AND category NOT IN ('信用卡還款', '內部轉帳', 'ATM提款', '公帳代墊報銷')
-        AND note IS NOT NULL AND TRIM(note) != ''
-    `).bind(...txScopeParams, lookbackStartDate, currentMonthEndDate).all(),
+        AND note IS NOT NULL AND note != ''
+    `).bind(...txScopeParams, lookbackStartDate, currentMonthEndDate),
     db.prepare(`
       SELECT event_key
       FROM forecast_settled_events
       WHERE user_id IN (${placeholders}) AND event_key LIKE 'recurring:%'
-    `).bind(...memberUserIds).all(),
+    `).bind(...memberUserIds),
     db.prepare(`
       SELECT COALESCE(SUM(balance), 0) as reserve_total
       FROM accounts
       WHERE ${accScopeCond} AND type = 'bank' AND is_reserve = 1
-    `).bind(...accScopeParams).first(),
+    `).bind(...accScopeParams),
   ]);
 
   const rawItems = (recRowsRes.results || []) as RecurringItem[];
   const recentTxs = (txRowsRes.results || []) as Array<{
-    id: string;
     user_id: string;
     type: 'income' | 'expense';
     amount: number;
@@ -302,7 +250,7 @@ export async function computeRecurringAmortization(
     is_shared: number;
   }>;
   const settledKeys = ((settledRowsRes.results || []) as Array<{ event_key: string }>).map(r => r.event_key);
-  const actualReserveBalance = Math.max(0, Number((reserveRowRes as any)?.reserve_total || 0));
+  const actualReserveBalance = Math.max(0, Number(((reserveRowRes.results || [])[0] as any)?.reserve_total || 0));
 
   const prelimItems: EnrichedRecurringItem[] = rawItems.map(item => {
     const cycleM = CYCLE_MONTHS[item.cycle] || 1;

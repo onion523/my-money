@@ -1,7 +1,7 @@
 import { AccountsSkeleton } from '../components/Skeleton'
 import { useState, useEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
-import { accountsApi, Account, BalanceSummary, householdApi } from '../api/client'
+import { accountsApi, Account, BalanceSummary, householdApi, getCachedData } from '../api/client'
 import { useStore } from '../store/useStore'
 import { formatCurrency, ACCOUNT_COLORS, today } from '../components/utils'
 import Modal from '../components/Modal'
@@ -99,8 +99,15 @@ export default function Accounts() {
   const [transferError, setTransferError] = useState('')
 
   const loadData = async (currentScope: 'all' | 'household' | 'personal' = scope) => {
+    const cachedAccs = getCachedData<Account[]>(`/accounts?scope=${currentScope}`)
+    const cachedBal = getCachedData<BalanceSummary>(`/accounts/balance?scope=${currentScope}`)
+    const hasWarmCache = Boolean(cachedAccs)
+    if (cachedAccs) setAccounts(cachedAccs)
+    if (cachedBal) setBalance(cachedBal)
+    if (hasWarmCache) setLoading(false)
+
     try {
-      setLoading(true)
+      if (!hasWarmCache) setLoading(true)
       const isInitial = !hasLoadedRoleRef.current
       const [accs, bal, householdData, advancesData] = await Promise.all([
         accountsApi.list(currentScope),

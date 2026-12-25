@@ -7,23 +7,90 @@ function getToken(): string | null {
   return getMemoryAccessToken();
 }
 
-// 客戶端記憶體快取 (支援 HTTP 304 Not Modified 條件式快取，ADR-0033)
+// 客戶端記憶體快取 (支援 HTTP 304 Not Modified、輕量 SWR、In-Flight 去重與領域精準失效，ADR-0033 / ADR-0051)
 interface CacheEntry {
-  etag: string;
+  etag: string | null;
   data: any;
   nextCursor?: string | null;
   summary?: any;
+  cachedAt: number;
 }
+interface EnvelopeResult<T> {
+  data: T;
+  nextCursor: string | null;
+  summary?: any;
+  from304?: boolean;
+}
+
 const apiCache = new Map<string, CacheEntry>();
+const inflightGets = new Map<string, Promise<EnvelopeResult<any>>>();
 
 export function clearApiCache() {
   apiCache.clear();
+  inflightGets.clear();
 }
 
-async function requestEnvelope<T>(path: string, options: RequestInit = {}): Promise<{ data: T; nextCursor: string | null; summary?: any }> {
+export function getCachedData<T>(path: string): T | undefined {
+  const entry = apiCache.get(path);
+  return entry ? (entry.data as T) : undefined;
+}
+
+export function getCachedEnvelope<T>(path: string): EnvelopeResult<T> | undefined {
+  const entry = apiCache.get(path);
+  if (!entry) return undefined;
+  return { data: entry.data as T, nextCursor: entry.nextCursor ?? null, summary: entry.summary };
+}
+
+/**
+ * ADR-0051: 領域精準快取失效（取代全域 apiCache.clear()）
+ */
+export function invalidateCacheForMutation(mutationPath: string) {
+  const cleanPath = mutationPath.split('?')[0];
+  let prefixes: string[] | null = null;
+
+  if (cleanPath.startsWith('/quick-presets')) {
+    prefixes = ['/quick-presets', '/dashboard/bootstrap'];
+  } else if (cleanPath.startsWith('/goals')) {
+    prefixes = ['/goals', '/accounts/balance', '/dashboard/bootstrap'];
+  } else if (cleanPath.startsWith('/budgets')) {
+    prefixes = ['/budgets', '/accounts/balance', '/forecast', '/dashboard/bootstrap'];
+  } else if (cleanPath.startsWith('/recurring')) {
+    prefixes = ['/recurring', '/accounts/balance', '/forecast', '/dashboard/bootstrap'];
+  } else if (cleanPath.startsWith('/forecast')) {
+    prefixes = ['/forecast', '/recurring', '/accounts/balance', '/dashboard/bootstrap'];
+  } else if (cleanPath.startsWith('/transactions')) {
+    prefixes = ['/transactions', '/accounts', '/budgets', '/recurring', '/forecast', '/households/advances', '/dashboard/bootstrap'];
+  } else if (cleanPath.startsWith('/accounts')) {
+    prefixes = ['/accounts', '/transactions', '/forecast', '/recurring', '/households/advances', '/dashboard/bootstrap'];
+  } else if (cleanPath.startsWith('/households')) {
+    prefixes = ['/households', '/accounts', '/transactions', '/budgets', '/recurring', '/forecast', '/dashboard/bootstrap'];
+  } else if (cleanPath.startsWith('/bot')) {
+    prefixes = ['/bot'];
+  } else if (cleanPath.startsWith('/auth')) {
+    if (cleanPath === '/auth/account') {
+      apiCache.clear();
+      return;
+    }
+    prefixes = ['/auth'];
+  }
+
+  if (!prefixes) {
+    apiCache.clear();
+    return;
+  }
+
+  for (const key of Array.from(apiCache.keys())) {
+    if (prefixes.some((p) => key.startsWith(p))) {
+      apiCache.delete(key);
+    }
+  }
+}
+
+async function fetchEnvelopeNetwork<T>(path: string, options: RequestInit = {}): Promise<EnvelopeResult<T>> {
   const token = getToken();
   const method = (options.method || 'GET').toUpperCase();
   const isGet = method === 'GET';
+  const cached = isGet ? apiCache.get(path) : undefined;
 
   const makeHeaders = async (tok: string | null, includeEtag: boolean): Promise<Record<string, string>> => {
     const authHeaders = tok ? await buildAuthHeaders(method, path, tok) : {};
@@ -35,19 +102,17 @@ async function requestEnvelope<T>(path: string, options: RequestInit = {}): Prom
     };
   };
 
-  const cached = isGet ? apiCache.get(path) : undefined;
   let res = await fetch(`${BASE}${path}`, {
     ...options,
     cache: 'no-store',
     headers: await makeHeaders(token, true),
   });
 
-  // 304 Not Modified: 直接複用客戶端記憶體快取 (零傳輸、零二次解析)；
-  // 若因併發競態導致收到 304 時本地快取已被清空，則移除 If-None-Match 自動重發一次取回最新資料
+  // 304 Not Modified: 直接複用客戶端記憶體快取 (零傳輸、零二次解析)
   if (res.status === 304) {
     const latestCached = cached || (isGet ? apiCache.get(path) : undefined);
     if (latestCached) {
-      return { data: latestCached.data as T, nextCursor: latestCached.nextCursor ?? null, summary: latestCached.summary };
+      return { data: latestCached.data as T, nextCursor: latestCached.nextCursor ?? null, summary: latestCached.summary, from304: true };
     }
     res = await fetch(`${BASE}${path}`, {
       ...options,
@@ -80,7 +145,7 @@ async function requestEnvelope<T>(path: string, options: RequestInit = {}): Prom
       });
     } else if (!hasRefreshToken()) {
       clearAllAuth();
-      apiCache.clear();
+      clearApiCache();
       if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
         window.location.href = '/login';
       }
@@ -101,16 +166,54 @@ async function requestEnvelope<T>(path: string, options: RequestInit = {}): Prom
   }
 
   if (isGet) {
-    const etag = res.headers.get('ETag') || res.headers.get('etag');
-    if (etag) {
-      apiCache.set(path, { etag, data: data.data, nextCursor: data.next_cursor ?? null, summary: data.summary });
-    }
+    const etag = res.headers.get('ETag') || res.headers.get('etag') || null;
+    apiCache.set(path, {
+      etag,
+      data: data.data,
+      nextCursor: data.next_cursor ?? null,
+      summary: data.summary,
+      cachedAt: Date.now(),
+    });
   } else {
-    // 寫入操作 (POST, PUT, DELETE) 立即清空快取以維持資料即時一致
-    apiCache.clear();
+    // ADR-0051: 寫入操作僅精準失效相關領域快取，保留無關頁面的快取
+    invalidateCacheForMutation(path);
   }
 
-  return { data: data.data as T, nextCursor: data.next_cursor ?? null, summary: data.summary };
+  return { data: data.data as T, nextCursor: data.next_cursor ?? null, summary: data.summary, from304: false };
+}
+
+async function requestEnvelope<T>(path: string, options: RequestInit = {}): Promise<EnvelopeResult<T>> {
+  const method = (options.method || 'GET').toUpperCase();
+  if (method === 'GET' && !options.signal) {
+    const existing = inflightGets.get(path);
+    if (existing) return existing as Promise<EnvelopeResult<T>>;
+    const promise = fetchEnvelopeNetwork<T>(path, options).finally(() => {
+      inflightGets.delete(path);
+    });
+    inflightGets.set(path, promise);
+    return promise;
+  }
+  return fetchEnvelopeNetwork<T>(path, options);
+}
+
+/**
+ * ADR-0051: 輕量 Stale-While-Revalidate (SWR) 讀取工具
+ * 若本地記憶體已有快取，立即同步以 onData(cached, true) 回傳供 0ms 渲染，
+ * 同時於背景靜默發送帶 ETag 之驗證請求；若伺服器回 200 則再次呼叫 onData(fresh, false) 無縫刷新。
+ */
+export async function fetchWithSwr<T>(
+  path: string,
+  onData: (data: T, isFromCache: boolean) => void
+): Promise<T> {
+  const cached = getCachedData<T>(path);
+  if (cached !== undefined) {
+    onData(cached, true);
+  }
+  const fresh = await requestEnvelope<T>(path);
+  if (cached === undefined || !fresh.from304) {
+    onData(fresh.data, false);
+  }
+  return fresh.data;
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -577,6 +680,32 @@ export const exportApi = {
   recurringCsv: () => downloadAuthorizedFile('/export/recurring', 'recurring.csv'),
 };
 
+// Dashboard Bootstrap (ADR-0051: 首屏 9 合 1 聚合端點)
+export interface DashboardBootstrapData {
+  balance: BalanceSummary;
+  accounts: Account[];
+  all_accounts: Account[] | null;
+  transactions: Transaction[];
+  monthly_stats: MonthlyStats[];
+  budgets: BudgetWithSpent[];
+  budget_summary: BudgetSummary;
+  goals: Goal[] | null;
+  recurring_items: RecurringItem[] | null;
+  quick_presets: QuickEntryPreset[] | null;
+}
+
+export const dashboardApi = {
+  bootstrapPath: (scope = 'all', month?: string, includeStatic = true) => {
+    const q = new URLSearchParams();
+    q.set('scope', scope);
+    if (month) q.set('month', month);
+    if (!includeStatic) q.set('include_static', '0');
+    return `/dashboard/bootstrap?${q.toString()}`;
+  },
+  bootstrap: (scope = 'all', month?: string, includeStatic = true) =>
+    get<DashboardBootstrapData>(dashboardApi.bootstrapPath(scope, month, includeStatic)),
+};
+
 // Household (摰嗅滬??)
 export const householdApi = {
   current: () => get<HouseholdData>('/households/current'),
@@ -585,7 +714,13 @@ export const householdApi = {
   join: (code: string) => post<{ household: Household; role: string }>('/households/join', { code }),
   leave: () => del<{ message: string }>('/households/leave'),
   removeMember: (userId: string) => del<{ message: string }>(`/households/members/${userId}`),
-  advances: () => get<HouseholdAdvance[]>('/households/advances'),
+  advances: (params?: { history_limit?: number; history_offset?: number }) => {
+    const q = new URLSearchParams();
+    if (params?.history_limit !== undefined) q.set('history_limit', String(params.history_limit));
+    if (params?.history_offset !== undefined) q.set('history_offset', String(params.history_offset));
+    const qs = q.toString();
+    return get<HouseholdAdvance[]>(`/households/advances${qs ? `?${qs}` : ''}`);
+  },
   reimburse: (body: {
     target_user_id: string;
     from_account_id: string;
@@ -803,6 +938,7 @@ export interface BudgetSummary {
   total_spent: number;
   remaining_budget: number;
   over_budget: boolean;
+  category_spending?: CategorySummary[];
 }
 
 export interface ForecastResult {
@@ -908,7 +1044,11 @@ export interface HouseholdAdvance {
   pending_reimburse: number;
   advance_items?: HouseholdAdvanceItem[];
   settled_items?: HouseholdAdvanceItem[];
+  settled_total?: number;
+  settled_has_more?: boolean;
   reimbursement_items?: HouseholdReimbursementItem[];
+  reimbursement_total?: number;
+  reimbursement_has_more?: boolean;
   receiving_accounts?: ReceivingAccount[];
 }
 

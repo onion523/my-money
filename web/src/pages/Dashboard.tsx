@@ -2,7 +2,7 @@ import { DashboardSkeleton } from '../components/Skeleton'
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useStore } from '../store/useStore'
-import { accountsApi, txApi, goalsApi, budgetsApi, recurringApi, quickPresetsApi, Account, Transaction, RecurringItem, QuickEntryPreset, BudgetSummary } from '../api/client'
+import { dashboardApi, txApi, quickPresetsApi, getCachedData, DashboardBootstrapData, Account, Transaction, RecurringItem, QuickEntryPreset, BudgetSummary } from '../api/client'
 import { formatCurrency, formatDate, today, thisMonth, getGreeting, CATEGORIES, buildHistoryMemo, recommendCategory, compareTransactionsNewestFirst } from '../components/utils'
 import { GoalIcon, CategoryIcon } from '../components/icons'
 import ScopeTabBar from '../components/ScopeTabBar'
@@ -86,46 +86,46 @@ export default function Dashboard() {
 
   const historyMemo = useMemo(() => buildHistoryMemo(transactions), [transactions])
 
+  const applyBootstrapData = (data: DashboardBootstrapData, scope: string, shouldFetchStatic: boolean) => {
+    if (data.balance) setBalance(data.balance)
+    setAccounts(data.accounts || [])
+    if (scope === 'all') {
+      setAllAccounts(data.accounts || [])
+    } else if (data.all_accounts !== null && data.all_accounts !== undefined) {
+      setAllAccounts(data.all_accounts)
+    }
+    setTransactions(data.transactions || [])
+    setMonthlyStats(data.monthly_stats || [])
+    setBudgets(data.budgets || [])
+    if (data.budget_summary) setBudgetSummary(data.budget_summary)
+    if (data.goals !== null && data.goals !== undefined) setGoalsList(data.goals)
+    if (data.recurring_items !== null && data.recurring_items !== undefined) setRecurringItems(data.recurring_items)
+    if (data.quick_presets !== null && data.quick_presets !== undefined) setQuickPresets(data.quick_presets)
+    if (shouldFetchStatic) hasLoadedStaticRef.current = true
+  }
+
   const loadData = async (scope = viewScope, forceStatic = false) => {
+    const currentMonthStr = thisMonth()
+    const shouldFetchStatic = forceStatic || !hasLoadedStaticRef.current
+    const path = dashboardApi.bootstrapPath(scope, currentMonthStr, shouldFetchStatic)
+    const fallbackCached = !shouldFetchStatic
+      ? getCachedData<DashboardBootstrapData>(dashboardApi.bootstrapPath(scope, currentMonthStr, true))
+      : undefined
+    const cached = getCachedData<DashboardBootstrapData>(path) ?? fallbackCached
+    if (cached) {
+      applyBootstrapData(cached, scope, shouldFetchStatic)
+      setLoading(false)
+    }
+
     try {
-      setLoading(true)
+      if (!cached) setLoading(true)
       setLoadError(null)
-      const currentMonthStr = thisMonth()
-      const currentYear = currentMonthStr.slice(0, 4)
-      const shouldFetchStatic = forceStatic || !hasLoadedStaticRef.current
-
-      const [bal, accs, txs, monthlyData, budsRes, g, recs, presetsRes, allAccs] = await Promise.all([
-        accountsApi.balance(scope),
-        accountsApi.list(scope),
-        txApi.list({ limit: '10', scope }),
-        txApi.monthly(currentYear, scope),
-        budgetsApi.listWithSummary(currentMonthStr, scope),
-        shouldFetchStatic ? goalsApi.list() : Promise.resolve(null),
-        shouldFetchStatic ? recurringApi.list('all').catch(() => []) : Promise.resolve(null),
-        shouldFetchStatic ? quickPresetsApi.list().catch(() => []) : Promise.resolve(null),
-        shouldFetchStatic ? accountsApi.list('all').catch(() => null) : Promise.resolve(null),
-      ])
-
-      if (bal) setBalance(bal)
-      setAccounts(accs)
-      if (scope === 'all') {
-        setAllAccounts(accs)
-      } else if (allAccs !== null) {
-        setAllAccounts(allAccs)
-      }
-      setTransactions(txs)
-      setMonthlyStats(monthlyData)
-      if (budsRes !== null) {
-        setBudgets(budsRes.items)
-        setBudgetSummary(budsRes.summary)
-      }
-      if (g !== null) setGoalsList(g)
-      if (recs !== null) setRecurringItems(recs)
-      if (presetsRes !== null) setQuickPresets(presetsRes)
-      if (shouldFetchStatic) hasLoadedStaticRef.current = true
+      // ADR-0051: 單一 GET /dashboard/bootstrap 聚合端點取代原先 9 支併發請求
+      const data = await dashboardApi.bootstrap(scope, currentMonthStr, shouldFetchStatic)
+      applyBootstrapData(data, scope, shouldFetchStatic)
     } catch (e: any) {
       console.error('Failed to load dashboard data:', e)
-      setLoadError(e.message || '資料載入失敗，請檢查網路連線或伺服器狀態')
+      if (!cached) setLoadError(e.message || '資料載入失敗，請檢查網路連線或伺服器狀態')
     } finally {
       setLoading(false)
     }

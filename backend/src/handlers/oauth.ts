@@ -27,90 +27,10 @@ export const IP_MAX_FAILURES = 20;
 const TX_TTL_SECONDS = 15 * 60; // 15 分鐘
 const TX_COOKIE_TTL_SECONDS = 10 * 60; // 10 分鐘
 
-const initializedDbs = new WeakSet<object>();
+import { ensureSchemaReady } from '../db/schemaGate';
 
 export async function ensureOAuthSchema(db: D1Database): Promise<void> {
-  if (initializedDbs.has(db as unknown as object)) return;
-  const stmts = [
-    `CREATE TABLE IF NOT EXISTS sessions (
-      id TEXT PRIMARY KEY,
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      client_id TEXT NOT NULL,
-      device_name TEXT NOT NULL,
-      created_at INTEGER NOT NULL,
-      last_used_at INTEGER NOT NULL,
-      expires_at INTEGER NOT NULL,
-      revoked_at INTEGER,
-      dpop_jkt TEXT
-    )`,
-    `CREATE TABLE IF NOT EXISTS oauth_codes (
-      code_hash TEXT PRIMARY KEY,
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      client_id TEXT NOT NULL,
-      redirect_uri TEXT NOT NULL,
-      code_challenge TEXT NOT NULL,
-      scope TEXT NOT NULL,
-      expires_at INTEGER NOT NULL,
-      used_at INTEGER
-    )`,
-    `CREATE TABLE IF NOT EXISTS refresh_tokens (
-      token_hash TEXT PRIMARY KEY,
-      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-      created_at INTEGER NOT NULL,
-      rotated_at INTEGER,
-      replaced_by TEXT,
-      grace_token_encrypted TEXT
-    )`,
-    `CREATE TABLE IF NOT EXISTS login_attempts (
-      attempt_key TEXT PRIMARY KEY,
-      failures INTEGER NOT NULL DEFAULT 0,
-      window_start INTEGER NOT NULL,
-      locked_until INTEGER
-    )`,
-    `CREATE TABLE IF NOT EXISTS oauth_tx (
-      tx_hash TEXT PRIMARY KEY,
-      client_id TEXT NOT NULL,
-      redirect_uri TEXT NOT NULL,
-      code_challenge TEXT NOT NULL,
-      state TEXT NOT NULL,
-      scope TEXT NOT NULL,
-      expires_at INTEGER NOT NULL,
-      used_at INTEGER
-    )`,
-    `CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)`,
-    `CREATE INDEX IF NOT EXISTS idx_refresh_session ON refresh_tokens(session_id)`,
-    `CREATE TABLE IF NOT EXISTS password_reset_otps (
-      id TEXT PRIMARY KEY,
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      code_hash TEXT NOT NULL,
-      expires_at INTEGER NOT NULL,
-      attempts INTEGER NOT NULL DEFAULT 0,
-      used_at INTEGER,
-      created_at INTEGER NOT NULL
-    )`,
-    `CREATE INDEX IF NOT EXISTS idx_reset_otp_user ON password_reset_otps(user_id, created_at)`,
-  ];
-  for (const sql of stmts) {
-    await db.prepare(sql).run();
-  }
-  const alterStmts = [
-    'ALTER TABLE users ADD COLUMN legacy_token_valid_after INTEGER',
-    "ALTER TABLE sessions ADD COLUMN scope TEXT NOT NULL DEFAULT 'full'",
-    'ALTER TABLE sessions ADD COLUMN resource TEXT',
-    'ALTER TABLE sessions ADD COLUMN client_name TEXT',
-    'ALTER TABLE oauth_codes ADD COLUMN resource TEXT',
-    'ALTER TABLE oauth_codes ADD COLUMN client_name TEXT',
-    'ALTER TABLE oauth_tx ADD COLUMN resource TEXT',
-    'ALTER TABLE oauth_tx ADD COLUMN client_name TEXT',
-  ];
-  for (const sql of alterStmts) {
-    try {
-      await db.prepare(sql).run();
-    } catch {
-      // 欄位已存在時忽略
-    }
-  }
-  initializedDbs.add(db as unknown as object);
+  await ensureSchemaReady(db);
 }
 
 export function isFirstPartyClientId(clientId: string): boolean {
@@ -856,7 +776,12 @@ oauth.post('/token', async (c) => {
     const verified = await verifyDpopProof({ proof: dpopHeader, method: 'POST', url: c.req.url });
     if (!verified.ok) return dpopError(verified.error);
     const nowSec = Math.floor(Date.now() / 1000);
-    if (!(await claimDpopJti(c.env.DB, verified.jti, nowSec))) {
+    let waitUntil: ((p: Promise<unknown>) => void) | undefined;
+    try {
+      const ctx = c.executionCtx;
+      if (ctx && typeof ctx.waitUntil === 'function') waitUntil = (p) => ctx.waitUntil(p);
+    } catch {}
+    if (!(await claimDpopJti(c.env.DB, verified.jti, nowSec, waitUntil))) {
       return dpopError('DPoP proof 已被使用');
     }
     dpopJkt = verified.jkt;

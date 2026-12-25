@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS accounts (
   parent_account_id TEXT DEFAULT NULL,
   unbilled REAL NOT NULL DEFAULT 0,
   color TEXT NOT NULL DEFAULT '#FF8A8A',
+  is_joint INTEGER DEFAULT 0,
+  last_rollover_at DATETIME,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -47,6 +49,8 @@ CREATE TABLE IF NOT EXISTS transactions (
   is_billed INTEGER NOT NULL DEFAULT 0,
   defer_to_next_statement INTEGER NOT NULL DEFAULT 0,
   reimbursement_id TEXT,
+  billed_statement_date TEXT,
+  pair_tx_id TEXT,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME DEFAULT NULL
 );
@@ -101,14 +105,17 @@ CREATE TABLE IF NOT EXISTS budgets (
 -- 索引
 CREATE INDEX IF NOT EXISTS idx_transactions_user_date ON transactions(user_id, date);
 CREATE INDEX IF NOT EXISTS idx_tx_user_sort ON transactions(user_id, date DESC, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_tx_account_timeline ON transactions(account_id, date DESC, created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_tx_account_type_billed_date ON transactions(account_id, type, is_billed, date);
 CREATE INDEX IF NOT EXISTS idx_tx_user_shared_date ON transactions(user_id, is_shared, date);
 CREATE INDEX IF NOT EXISTS idx_tx_pair_id ON transactions(pair_tx_id);
 CREATE INDEX IF NOT EXISTS idx_tx_stats ON transactions(user_id, is_shared, type, date);
 CREATE INDEX IF NOT EXISTS idx_accounts_user ON accounts(user_id);
+CREATE INDEX IF NOT EXISTS idx_accounts_payment_account ON accounts(payment_account_id);
 CREATE INDEX IF NOT EXISTS idx_recurring_user ON recurring_items(user_id);
 CREATE INDEX IF NOT EXISTS idx_goals_user ON goals(user_id);
 CREATE INDEX IF NOT EXISTS idx_budgets_user_month ON budgets(user_id, month);
+CREATE INDEX IF NOT EXISTS idx_forecast_settled_user ON forecast_settled_events(user_id);
 -- =============================================
 -- Migration: Family Households & Bot Bindings
 -- =============================================
@@ -322,4 +329,12 @@ CREATE TABLE IF NOT EXISTS mcp_rate_limits (
   window_start INTEGER NOT NULL,
   count INTEGER NOT NULL DEFAULT 0
 );
+
+-- Schema 版本閘道 (ADR-0051)
+CREATE TABLE IF NOT EXISTS _schema_meta (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  version INTEGER NOT NULL,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+INSERT OR REPLACE INTO _schema_meta (id, version, updated_at) VALUES (1, 51, CURRENT_TIMESTAMP);
 

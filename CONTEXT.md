@@ -86,15 +86,18 @@ _Avoid_: 跳離帳戶頁才看得到單一帳戶明細 (forcing full page naviga
 於信用卡卡片「未出帳」列之「校準／出帳作業」旁提供「本期明細」按鈕（不受 `canOperateCard` 限制，伴侶脫敏私卡亦顯示），開啟以「結帳週期」而非自然月切分之純檢視明細彈窗（標題「{卡名} · 結帳週期明細」，復用帳戶當月明細彈窗之元件）：
 1. **當期結帳區間（Current Statement Cycle）**：預設顯示「進行中週期」＝上次結帳日隔天 ～ 下次結帳日（例：今日 12/20、結帳日 15 號 → `2026-12-16 ～ 2027-01-15（本期）`）；結帳日當天歸屬於以該日結束之週期（與 `date > S_prev` 未出帳規則一致）。結帳日大於當月天數時沿用既有月底夾限規則（`utils/cycle.ts`）。此區間與出帳作業之「客觀結算區間」（最近一期已結帳）為不同概念，嚴禁混用。
 2. **週期切換範圍**：提供「上一期／下一期」切換，往前不限、往後最多至進行中週期（不可切至未來）；非本期時提供「回到本期」。
-3. **純依收支日期歸屬**：週期明細為單純日期區間查詢（`account_id + from + to`），同一筆收支只出現在其收支日期所屬之一期；延至下期／已出帳僅以徽章（`[已出帳]`、`[延至下期]`）提示，實際帳單組成仍以出帳作業為準，不依 `billed_statement_date` 重現帳單。
-4. **信用卡語意摘要**：頂部顯示「刷卡金額（N 筆）／刷退折抵（N 筆）／週期淨消費（＝刷卡 − 刷退）」；「信用卡還款」沖銷流水另列「本期還款」，不混入淨消費。不顯示存款式當下餘額。
+3. **跨期「上期延入」納入規則與分區呈現**：
+   - **進行中本期（`cycleOffset === 0`）**：除本期日期區間內收支（`from <= date <= to`）外，一併納入所有早於本期起始日且尚未出帳之「上期延入款」（`date < from AND is_billed = 0 AND defer_to_next_statement = 1`）。
+   - **歷史前期（`cycleOffset < 0`）**：除該期日期區間內收支外，一併納入該期實際出帳之歷史延入款（`date < from AND billed_statement_date = 該期結帳日`）。
+   - **頂部獨立強調區塊**：當存在上期延入款時，於明細清單頂部獨立呈現「上期延入（N 筆）」柔和強調區塊（每筆附 `[上期延入]` 徽章與原始消費日期 `MM/DD HH:mm`），其下方為「本期收支（M 筆）」；本期區間內已標記「延至下期」（`defer_to_next_statement = 1 且 is_billed = 0`）之項目保留於本期清單中，標示 `[延至下期]` 徽章並以柔灰與金額劃線提示。
+4. **信用卡語意摘要（對齊預計出帳金額）**：頂部顯示「刷卡金額（N 筆）／刷退折抵（N 筆）／週期淨消費（＝刷卡 − 刷退）」；計算時**納入上期延入款，並扣除本期區間內已標記延至下期之項目**（`週期淨消費 = 本期正常淨消費 + 上期延入淨額 - 本期延後淨額`），讓金額與實際預計帳單完全對齊。「信用卡還款」沖銷流水另列「本期還款」，不混入淨消費。不顯示存款式當下餘額。
 5. **未設定結帳日退回自然月**：`statement_day` 為空之卡片仍顯示按鈕，彈窗退回自然月模式並提示「未設定結帳日，以自然月顯示」與設定入口。
 6. **伴侶私卡隱私邊界**：伴侶脫敏私卡僅列出當前使用者可見之明細（家庭公帳代墊＋本人所記，沿用後端 `scope=all` 規則），標題加註「僅顯示公帳代墊」，不顯示卡片總額與私帳金額。
-7. **前往收支明細頁**：底部連結帶入該卡 `account_id` 與所選週期起訖日作為收支明細頁初始篩選。
-_Avoid_: 以自然月檢視信用卡消費導致與帳單週期對不上 (calendar-month view misaligned with billing cycle)、將進行中週期與出帳作業結算區間混為一談 (conflating in-progress cycle with rollover settlement interval)、將信用卡還款計入週期淨消費 (counting repayments as cycle spending)、依出帳歸屬重複呈現延入款造成同筆出現兩期 (showing a deferred item in two cycles)、伴侶私卡洩漏私帳明細或金額 (leaking partner private card spending)
+7. **前往收支明細頁（完整保留上期延入）**：底部連結帶入該卡 `account_id`、所選週期起訖日（`from`、`to`）以及 `include_prior_deferred=1`（歷史前期並帶入 `cycle_statement_date=<to>`）；後端 `GET /transactions` 與 `GET /transactions/summary/range` 支援此參數以完整併入上期延入收支，前端收支明細頁於篩選列顯示可點 `×` 關閉的 `[含上期延入]` 篩選標籤，兩端清單 100% 一致。
+_Avoid_: 以自然月檢視信用卡消費導致與帳單週期對不上 (calendar-month view misaligned with billing cycle)、將進行中週期與出帳作業結算區間混為一談 (conflating in-progress cycle with rollover settlement interval)、將信用卡還款計入週期淨消費 (counting repayments as cycle spending)、本期明細漏列上期延入款導致與實際預計帳單對不上 (omitting prior-cycle deferred items from cycle statement modal)、將本期已標記延至下期之項目仍重複計入本期週期淨消費 (counting current-cycle deferred items in cycle net spending)、點擊前往收支明細頁後遺失上期延入收支 (losing prior-cycle deferred items when jumping to transactions page)、伴侶私卡洩漏私帳明細或金額 (leaking partner private card spending)
 
 **Transactions URL Initial Filter (收支明細頁 URL 初始篩選)**:
-收支明細頁（`Transactions`）支援以 `?account_id=&from=&to=` 查詢參數初始化帳戶與日期區間篩選，供帳戶當月明細彈窗與信用卡結帳週期明細彈窗之「前往收支明細頁」連結帶入；讀入後與一般篩選相同，可由使用者自由修改。
+收支明細頁（`Transactions`）支援以 `?account_id=&from=&to=&include_prior_deferred=1&cycle_statement_date=` 查詢參數初始化帳戶、日期區間與上期延入篩選，供帳戶當月明細彈窗與信用卡結帳週期明細彈窗之「前往收支明細頁」連結帶入；讀入後與一般篩選相同，可由使用者自由修改或點擊 `[含上期延入]` 標籤之 `×` 關閉。
 _Avoid_: 跳轉後篩選條件遺失需重新手動挑選 (losing filter context on navigation)
 
 **Credit Card (信用卡帳戶)**:
@@ -861,3 +864,19 @@ _Avoid_: 分頁客戶端僅對已載入頁面局部加總導致總計與每日�
 3. **預測起始餘額預扣卡款欄位（#98）**：`GET /forecast` 回傳新增 `cardDeduction`（第 0 天預扣之信用卡待繳款），Web 端預測頁當 `cardDeduction > 0` 時於公式氣泡明確列出 `現金 + 存款 - 預扣卡款 = 起始餘額`。
 4. **跨端（Web / iOS）顯示詞彙對照備忘（#87）**：Web 端維持本文件標準術語（「銀行存款帳戶」、「現金錢包」、「收支明細」），iOS 端（`raychiutw/my-money.ios`）於部分介面呈現精簡詞彙（「活存帳戶」、「現金」、功能入口「記帳」），雙方共享完全一致之 API wire 欄位與系統分類名稱。
 _Avoid_: 脫敏私卡洩漏個人扣款帳戶 ID 與名稱 (leaking `payment_account_id`/`payment_account_name` on masked cards)、原建立者刪帳導致多成員家庭遭 `CASCADE` 連帶抹除 (cascading deletion of multi-member household on creator account deletion)、預測頁起始餘額算式漏列預扣卡款導致恆等式不成立 (omitting `cardDeduction` from starting balance formula)
+
+**Schema Version Gate (冷啟動單一版本號閘道，ADR-0051)**:
+取代線上熱請求路徑中數十條循序 `ensure*Schema` DDL 與歷史全表 `UPDATE`，Worker 冷啟動首發請求僅執行單次版本號查詢（`PRAGMA user_version` / `_schema_meta`）比對程式碼目標版本，一致即於模組層記憶體放行（後續請求零查詢）；僅於版本落後（如本機開發或測試新庫）時才一次性補齊結構，正式環境部署前以離線遷移腳本預先升級。
+_Avoid_: 每次 Worker 冷啟動在請求路徑循序執行數十條 `ALTER TABLE` 或全表 `UPDATE` (running sequential runtime DDL and full-table migration updates on cold-start request paths)
+
+**Dashboard Bootstrap Aggregation (總覽首屏聚合端點，ADR-0051)**:
+透過 `GET /dashboard/bootstrap?scope=&month=` 將總覽頁原先 9 支併發請求收斂為單一聚合請求，於後端單次查詢家庭成員歸屬並透過 `db.batch()` 共用帳戶、餘額、預算、週期與信用卡指標計算，同時維持既有獨立 REST 端點 100% 向下相容。
+_Avoid_: 總覽頁載入時併發重複呼叫相同端點或跨請求重複計算相同財務指標 (fanning out duplicate HTTP requests and recomputing identical financial metrics across parallel endpoints on dashboard load)
+
+**Client-Side Lightweight SWR & Domain-Scoped Invalidation (前端輕量 SWR、去重與領域精準失效，ADR-0051)**:
+於既有 `client.ts` 快取層實作零外部套件之輕量 Stale-While-Revalidate：切頁或切換公私帳視角時立即以記憶體快取渲染並於背景靜默發送 ETag 條件驗證（伴侶異動公帳時自動無縫更新）；同 URL 併發 GET 請求共享單一 In-Flight Promise；寫入異動依資料依賴群組精準失效對應快取（登出／切換帳號時全清），不再一有寫入便全站 `apiCache.clear()`。
+_Avoid_: 每次切頁與切換視角強制鎖定骨架等待完整 RTT (blocking navigation behind loading skeletons on every tab/scope switch)、任何寫入異動即無差別清空全站所有端點快取 (indiscriminately wiping all cached endpoints on every mutation)
+
+**Advances History Pagination, Async DPoP Cleanup & Server-Timing Observability (報銷歷史分頁、DPoP 背景清理與耗時標頭，ADR-0051)**:
+`GET /households/advances` 維持「待報銷代墊全量載入」，而「已報銷歷史明細與歷史報銷單」改為預設載入近期並支援分頁載入更多；寫入路徑 DPoP 防重放同步僅執行 `INSERT`，過期 jti 清理由 `waitUntil()` 於背景節流執行；後端回應附帶輕量 `Server-Timing` 標頭（記錄 `total` 與 `db` 耗時並於 CORS 放行）以利本機與正式環境持續觀測效能基線。
+_Avoid_: 無上限全量回傳多年已報銷歷史紀錄造成回應線性膨脹 (unbounded full-history return of settled advances/reimbursements)、每次寫入請求同步阻塞執行過期 DPoP 全表清理 (blocking every mutation on synchronous expired DPoP cleanup)

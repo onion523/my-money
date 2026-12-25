@@ -1,6 +1,6 @@
 import { ForecastSkeleton } from '../components/Skeleton'
 import { useState, useEffect } from 'react'
-import { forecastApi, ForecastResult, PurchaseCheckResult, DayEvent } from '../api/client'
+import { forecastApi, getCachedData, ForecastResult, PurchaseCheckResult, DayEvent } from '../api/client'
 import { formatCurrency, formatDate } from '../components/utils'
 import ScopeTabBar from '../components/ScopeTabBar'
 import FormulaTooltip from '../components/FormulaTooltip'
@@ -109,8 +109,16 @@ export default function Forecast() {
     targetScope: 'all' | 'household' | 'personal' = scope,
     withBudget: boolean = includeBudget
   ) => {
+    const q = new URLSearchParams()
+    if (targetScope) q.set('scope', targetScope)
+    if (withBudget) q.set('include_budget', '1')
+    const cached = getCachedData<ForecastResult>(`/forecast?${q.toString()}`)
+    if (cached) {
+      setForecast(cached)
+      setLoading(false)
+    }
     try {
-      setLoading(true)
+      if (!cached) setLoading(true)
       const data = await forecastApi.get(targetScope, withBudget)
       setForecast(data)
     } catch (e) {

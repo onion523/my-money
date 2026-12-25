@@ -100,44 +100,10 @@ export function parseAndValidateMcpScopes(raw: unknown, requireRead = true): Mcp
   return unique as McpScope[];
 }
 
-const initializedDbs = new WeakSet<object>();
+import { ensureSchemaReady } from '../db/schemaGate';
 
 export async function ensureAccessTokenSchema(db: D1Database): Promise<void> {
-  if (initializedDbs.has(db as unknown as object)) return;
-  const stmts = [
-    `CREATE TABLE IF NOT EXISTS access_tokens (
-      id TEXT PRIMARY KEY,
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      name TEXT NOT NULL,
-      token_hash TEXT NOT NULL UNIQUE,
-      last4 TEXT NOT NULL,
-      scopes TEXT NOT NULL,
-      expires_at INTEGER NOT NULL,
-      last_used_at INTEGER,
-      revoked_at INTEGER,
-      created_at INTEGER NOT NULL
-    )`,
-    `CREATE INDEX IF NOT EXISTS idx_access_tokens_user ON access_tokens(user_id, created_at DESC)`,
-    `CREATE TABLE IF NOT EXISTS mcp_audit_logs (
-      id TEXT PRIMARY KEY,
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      actor_credential TEXT NOT NULL,
-      tool_name TEXT NOT NULL,
-      target_id TEXT,
-      status TEXT NOT NULL,
-      created_at INTEGER NOT NULL
-    )`,
-    `CREATE INDEX IF NOT EXISTS idx_mcp_audit_user ON mcp_audit_logs(user_id, created_at DESC)`,
-    `CREATE TABLE IF NOT EXISTS mcp_rate_limits (
-      credential_key TEXT PRIMARY KEY,
-      window_start INTEGER NOT NULL,
-      count INTEGER NOT NULL DEFAULT 0
-    )`,
-  ];
-  for (const sql of stmts) {
-    await db.prepare(sql).run();
-  }
-  initializedDbs.add(db as unknown as object);
+  await ensureSchemaReady(db);
 }
 
 export async function verifyPatToken(

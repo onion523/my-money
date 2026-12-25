@@ -11,60 +11,10 @@ budgets.use('*', authMiddleware);
 export const SYSTEM_CATEGORIES = ['信用卡還款', '內部轉帳', 'ATM提款', '公帳代墊報銷'] as const;
 export const TOTAL_BUDGET_CATEGORY = '__TOTAL__';
 
-let budgetsMigrated = false;
-let budgetsMigratePromise: Promise<void> | null = null;
+import { ensureSchemaReady } from '../db/schemaGate';
+
 export async function ensureBudgetsSchema(db: any) {
-  if (budgetsMigrated) return;
-  if (!budgetsMigratePromise) {
-    budgetsMigratePromise = (async () => {
-      try {
-        const tableInfo = await db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='budgets'").first();
-        if (tableInfo && tableInfo.sql && !tableInfo.sql.includes('is_shared')) {
-          await db.prepare('PRAGMA foreign_keys = OFF').run();
-          await db.prepare(`
-            CREATE TABLE IF NOT EXISTS budgets_new (
-              id TEXT PRIMARY KEY,
-              user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-              category TEXT NOT NULL,
-              amount REAL NOT NULL,
-              month TEXT NOT NULL DEFAULT 'default',
-              is_shared INTEGER NOT NULL DEFAULT 0,
-              UNIQUE(user_id, is_shared, category, month)
-            )
-          `).run();
-          await db.prepare(`
-            INSERT OR IGNORE INTO budgets_new (id, user_id, category, amount, month, is_shared)
-            SELECT id, user_id, category, amount, month, 0 FROM budgets
-          `).run();
-          // 為既有歷史單月預算自動建立一份常駐預設 ('default')，確保跨月無縫沿用
-          await db.prepare(`
-            INSERT OR IGNORE INTO budgets_new (id, user_id, category, amount, month, is_shared)
-            SELECT id || '_def', user_id, category, amount, 'default', 0
-            FROM budgets b1
-            WHERE b1.month != 'default'
-              AND NOT EXISTS (
-                SELECT 1 FROM budgets b2
-                WHERE b2.user_id = b1.user_id AND b2.category = b1.category AND b2.month = 'default'
-              )
-              AND b1.month = (
-                SELECT MAX(b3.month) FROM budgets b3
-                WHERE b3.user_id = b1.user_id AND b3.category = b1.category
-              )
-          `).run();
-          await db.prepare('DROP TABLE budgets').run();
-          await db.prepare('ALTER TABLE budgets_new RENAME TO budgets').run();
-          await db.prepare('CREATE INDEX IF NOT EXISTS idx_budgets_user_month ON budgets(user_id, month)').run();
-          await db.prepare('PRAGMA foreign_keys = ON').run();
-        }
-      } catch (err) {
-        console.error('Migration budgets schema error:', err);
-      }
-      budgetsMigrated = true;
-    })().finally(() => {
-      budgetsMigratePromise = null;
-    });
-  }
-  await budgetsMigratePromise;
+  await ensureSchemaReady(db);
 }
 
 export interface BudgetRow {
@@ -101,6 +51,7 @@ export interface ScopedBudgetSummary {
   total_spent: number;
   remaining_budget: number;
   over_budget: boolean;
+  category_spending: Array<{ category: string; total: number }>;
   items: ScopedBudgetItem[];
 }
 
@@ -293,6 +244,9 @@ export async function computeScopedBudgets(
   }
 
   const remainingBudget = Math.max(0, effectiveTotal - totalSpent);
+  const categorySpending = Object.entries(spentMap)
+    .map(([category, total]) => ({ category, total }))
+    .sort((a, b) => b.total - a.total);
 
   return {
     month,
@@ -305,6 +259,7 @@ export async function computeScopedBudgets(
     total_spent: totalSpent,
     remaining_budget: remainingBudget,
     over_budget: effectiveTotal > 0 && totalSpent > effectiveTotal,
+    category_spending: categorySpending,
     items,
   };
 }
@@ -332,6 +287,7 @@ budgets.get('/', async (c) => {
       total_spent: summary.total_spent,
       remaining_budget: summary.remaining_budget,
       over_budget: summary.over_budget,
+      category_spending: summary.category_spending,
     },
   });
 });

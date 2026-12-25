@@ -1,6 +1,6 @@
 import { RecurringSkeleton } from '../components/Skeleton'
 import { useState, useEffect } from 'react'
-import { recurringApi, accountsApi, exportApi, householdApi, RecurringItem, Account, AmortizeResult } from '../api/client'
+import { recurringApi, accountsApi, exportApi, householdApi, getCachedData, RecurringItem, Account, AmortizeResult } from '../api/client'
 import { useStore } from '../store/useStore'
 import { formatCurrency, CYCLE_LABELS, CATEGORIES, recommendCategory } from '../components/utils'
 import { CategoryIcon } from '../components/icons'
@@ -117,11 +117,21 @@ export default function Recurring() {
   }, [deleteTimer, modalDeleteTimer])
 
   const loadData = async (currentScope: 'all' | 'household' | 'personal' = scope) => {
+    const amortPath = `/recurring/amortize?scope=${currentScope}`
+    const cachedAmort = getCachedData<AmortizeResult>(amortPath)
+    const cachedAccs = getCachedData<Account[]>('/accounts?scope=all')
+    const hasWarmCache = Boolean(cachedAmort && cachedAccs)
+    if (cachedAmort && Array.isArray(cachedAmort.items)) {
+      setItems(cachedAmort.items)
+      setAmortize(cachedAmort)
+    }
+    if (cachedAccs) setAccounts(cachedAccs)
+
     try {
-      setLoading(true)
+      if (!hasWarmCache) setLoading(true)
       setLoadError(null)
-      const [recList, accs, amort, householdData] = await Promise.all([
-        recurringApi.list(currentScope),
+      // ADR-0051: 移除原本被丟棄的冗餘 recurringApi.list() 呼叫，由 amortize 單一端點同時取得清單與攤提統計
+      const [accs, amort, householdData] = await Promise.all([
         accountsApi.list('all'),
         recurringApi.amortize(currentScope),
         householdApi.current().catch(() => null),
@@ -129,15 +139,12 @@ export default function Recurring() {
       if (amort && Array.isArray(amort.items)) {
         setItems(amort.items)
         setAmortize(amort)
-      } else {
-        setItems(recList)
-        if (amort) setAmortize(amort)
       }
       setAccounts(accs)
       if (householdData?.myRole) setMyRole(householdData.myRole)
     } catch (err: any) {
       console.error('Failed to load recurring data:', err)
-      setLoadError(err.message || '週期收支資料載入失敗，請檢查連線')
+      if (!hasWarmCache) setLoadError(err.message || '週期收支資料載入失敗，請檢查連線')
     } finally {
       setLoading(false)
     }

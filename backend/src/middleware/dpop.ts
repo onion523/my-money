@@ -125,33 +125,37 @@ export async function verifyDpopProof(opts: VerifyDpopOptions): Promise<DpopResu
   return { ok: true, jkt: await jwkThumbprint(jwk), jti: payload.jti };
 }
 
-const dpopSchemaReady = new WeakSet<object>();
+import { ensureSchemaReady } from '../db/schemaGate';
 
 export async function ensureDpopSchema(db: D1Database): Promise<void> {
-  if (dpopSchemaReady.has(db as unknown as object)) return;
-  await db
-    .prepare(
-      `CREATE TABLE IF NOT EXISTS dpop_jti (
-        jti TEXT PRIMARY KEY,
-        expires_at INTEGER NOT NULL
-      )`
-    )
-    .run();
-  await db.prepare('CREATE INDEX IF NOT EXISTS idx_dpop_jti_exp ON dpop_jti(expires_at)').run();
-  dpopSchemaReady.add(db as unknown as object);
+  await ensureSchemaReady(db);
 }
 
-/** 領取 jti；已被使用過回傳 false（唯一鍵衝突） */
-export async function claimDpopJti(db: D1Database, jti: string, now: number): Promise<boolean> {
+let lastDpopCleanupAt = 0;
+const DPOP_CLEANUP_INTERVAL_SECONDS = 60;
+
+/** 領取 jti；已被使用過回傳 false（唯一鍵衝突）。ADR-0051：同步僅 INSERT，過期清理節流於背景 waitUntil 執行 */
+export async function claimDpopJti(
+  db: D1Database,
+  jti: string,
+  now: number,
+  waitUntil?: (promise: Promise<unknown>) => void
+): Promise<boolean> {
   await ensureDpopSchema(db);
-  await db.prepare('DELETE FROM dpop_jti WHERE expires_at < ?').bind(now).run();
   try {
     await db
       .prepare('INSERT INTO dpop_jti (jti, expires_at) VALUES (?, ?)')
       .bind(jti, now + DPOP_JTI_TTL_SECONDS)
       .run();
-    return true;
   } catch {
     return false;
   }
+
+  if (waitUntil && now - lastDpopCleanupAt >= DPOP_CLEANUP_INTERVAL_SECONDS) {
+    lastDpopCleanupAt = now;
+    waitUntil(
+      db.prepare('DELETE FROM dpop_jti WHERE expires_at < ?').bind(now).run().catch(() => {})
+    );
+  }
+  return true;
 }
