@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createHarness, USER1 } from './harness';
+import { ensureSchemaReady, SCHEMA_VERSION } from '../src/db/schemaGate';
 
 describe('ADR-0051: API Performance Third Pass (Schema Gate, Bootstrap, Advances Pagination & Server-Timing)', () => {
   it('sets _schema_meta version >= 51, creates the 3 new indexes, and exposes Server-Timing on 200 and 304', async () => {
@@ -126,6 +127,80 @@ describe('ADR-0051: API Performance Third Pass (Schema Gate, Bootstrap, Advances
       expect(combinedIds).toContain('adv_s3');
       expect(combinedIds).toContain('adv_s2');
       expect(combinedIds).toContain('adv_s1');
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('ensureSchemaReady never shares cross-request I/O promises across concurrent calls (Cloudflare Workers safety)', async () => {
+    let callCount = 0;
+    const sharedDb = {
+      prepare() {
+        callCount += 1;
+        const currentCall = callCount;
+        return {
+          first: () => {
+            if (currentCall === 1) {
+              // 模擬首個請求在 Cloudflare Workers 逾時或中止，其 I/O Promise 永不結束
+              return new Promise(() => {});
+            }
+            return Promise.resolve({ version: SCHEMA_VERSION });
+          },
+        };
+      },
+    };
+
+    // 第一個請求啟動但卡住
+    void ensureSchemaReady(sharedDb);
+
+    // 第二個請求必須在自身請求上下文獨立完成，不可等待第一個請求的 Promise
+    const result = await Promise.race([
+      ensureSchemaReady(sharedDb).then(() => 'resolved'),
+      new Promise<string>((resolve) => setTimeout(() => resolve('hung'), 100)),
+    ]);
+
+    expect(result).toBe('resolved');
+    expect(callCount).toBe(2);
+  });
+
+  it('ensureSchemaReady avoids 25 sequential ALTER TABLE round-trips when upgrading an up-to-date schema', async () => {
+    const h = await createHarness();
+    try {
+      // 模擬正式庫從 v51 升級至當前 SCHEMA_VERSION，且欄位皆已存在
+      await h.db.prepare('INSERT OR REPLACE INTO _schema_meta (id, version, updated_at) VALUES (1, 51, CURRENT_TIMESTAMP)').run();
+
+      let dbCalls = 0;
+      const countedDb = {
+        prepare(sql: string) {
+          const stmt = h.db.prepare(sql);
+          return {
+            bind(...args: unknown[]) {
+              const bound = stmt.bind(...args);
+              return {
+                first: () => { dbCalls += 1; return bound.first(); },
+                all: () => { dbCalls += 1; return bound.all(); },
+                run: () => { dbCalls += 1; return bound.run(); },
+                _raw: bound,
+              };
+            },
+            first: () => { dbCalls += 1; return stmt.first(); },
+            all: () => { dbCalls += 1; return stmt.all(); },
+            run: () => { dbCalls += 1; return stmt.run(); },
+            _raw: stmt,
+          };
+        },
+        batch(stmts: any[]) {
+          dbCalls += 1;
+          return h.db.batch(stmts.map((s) => s._raw ?? s));
+        },
+      };
+
+      await ensureSchemaReady(countedDb);
+
+      const meta = await h.db.prepare('SELECT version FROM _schema_meta WHERE id = 1').first<{ version: number }>();
+      expect(Number(meta?.version)).toBe(SCHEMA_VERSION);
+      // 應在少數幾次 batch/查詢內完成（<= 6 次），而非 25+ 次循序 ALTER TABLE
+      expect(dbCalls).toBeLessThanOrEqual(6);
     } finally {
       await h.dispose();
     }

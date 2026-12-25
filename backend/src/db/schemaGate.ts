@@ -9,8 +9,8 @@
 export const SCHEMA_VERSION = 52;
 export const RAW_DB_SYMBOL = Symbol.for('my_money.raw_db');
 
+// 僅於記憶體快取已完成驗證之 DB 實例參考；絕不可跨請求共用 I/O Promise（Cloudflare Workers 會觸發 Cannot perform I/O on behalf of a different request）
 const verifiedDbs = new WeakSet<object>();
-const pendingChecks = new WeakMap<object, Promise<void>>();
 
 function unwrapDb(db: any): object {
   return (db && typeof db === 'object' && db[RAW_DB_SYMBOL]) ? db[RAW_DB_SYMBOL] : db;
@@ -21,24 +21,17 @@ export async function ensureSchemaReady(db: any): Promise<void> {
   const key = unwrapDb(db);
   if (verifiedDbs.has(key)) return;
 
-  const existing = pendingChecks.get(key);
-  if (existing) {
-    await existing;
-    return;
-  }
-
-  const promise = (async () => {
-    try {
-      const row = (await db
-        .prepare('SELECT version FROM _schema_meta WHERE id = 1')
-        .first()) as { version?: number } | null;
-      if (row && Number(row.version) >= SCHEMA_VERSION) {
-        verifiedDbs.add(key);
-        return;
-      }
-    } catch {
-      // _schema_meta 尚未建立，進入一次性自動補齊流程
+  try {
+    const row = (await db
+      .prepare('SELECT version FROM _schema_meta WHERE id = 1')
+      .first()) as { version?: number } | null;
+    if (row && Number(row.version) >= SCHEMA_VERSION) {
+      verifiedDbs.add(key);
+      return;
     }
+  } catch {
+    // _schema_meta 尚未建立，進入一次性自動補齊流程
+  }
 
     // 1. 補齊所有核心附屬資料表（單一 batch）
     const createTables = [
@@ -183,36 +176,60 @@ export async function ensureSchemaReady(db: any): Promise<void> {
       }
     }
 
-    // 2. 補齊舊庫可能缺少的欄位
-    const alterStmts = [
-      'ALTER TABLE users ADD COLUMN legacy_token_valid_after INTEGER',
-      'ALTER TABLE users ADD COLUMN webauthn_user_id TEXT',
-      'ALTER TABLE accounts ADD COLUMN is_joint INTEGER DEFAULT 0',
-      'ALTER TABLE accounts ADD COLUMN last_rollover_at DATETIME',
-      'ALTER TABLE accounts ADD COLUMN payment_account_id TEXT',
-      'ALTER TABLE accounts ADD COLUMN is_reserve INTEGER NOT NULL DEFAULT 0',
-      'ALTER TABLE accounts ADD COLUMN parent_account_id TEXT DEFAULT NULL',
-      'ALTER TABLE transactions ADD COLUMN unbilled_offset REAL DEFAULT 0',
-      'ALTER TABLE transactions ADD COLUMN is_billed INTEGER NOT NULL DEFAULT 0',
-      'ALTER TABLE transactions ADD COLUMN defer_to_next_statement INTEGER NOT NULL DEFAULT 0',
-      'ALTER TABLE transactions ADD COLUMN reimbursement_id TEXT',
-      'ALTER TABLE transactions ADD COLUMN billed_statement_date TEXT',
-      'ALTER TABLE transactions ADD COLUMN pair_tx_id TEXT',
-      'ALTER TABLE transactions ADD COLUMN updated_at DATETIME DEFAULT NULL',
-      'ALTER TABLE recurring_items ADD COLUMN month_of_cycle INTEGER NOT NULL DEFAULT 1',
-      'ALTER TABLE recurring_items ADD COLUMN is_shared INTEGER NOT NULL DEFAULT 0',
-      "ALTER TABLE recurring_items ADD COLUMN category TEXT NOT NULL DEFAULT '其他'",
-      "ALTER TABLE sessions ADD COLUMN scope TEXT NOT NULL DEFAULT 'full'",
-      'ALTER TABLE sessions ADD COLUMN resource TEXT',
-      'ALTER TABLE sessions ADD COLUMN client_name TEXT',
-      'ALTER TABLE oauth_codes ADD COLUMN resource TEXT',
-      'ALTER TABLE oauth_codes ADD COLUMN client_name TEXT',
-      'ALTER TABLE oauth_tx ADD COLUMN resource TEXT',
-      'ALTER TABLE oauth_tx ADD COLUMN client_name TEXT',
-      'ALTER TABLE webauthn_challenges ADD COLUMN used_at INTEGER',
+    // 2. 補齊舊庫可能缺少的欄位（先以單一 batch 查詢 PRAGMA table_info，僅執行真正缺少之 ALTER TABLE）
+    const alterSpecs: Array<{ table: string; column: string; sql: string }> = [
+      { table: 'users', column: 'legacy_token_valid_after', sql: 'ALTER TABLE users ADD COLUMN legacy_token_valid_after INTEGER' },
+      { table: 'users', column: 'webauthn_user_id', sql: 'ALTER TABLE users ADD COLUMN webauthn_user_id TEXT' },
+      { table: 'accounts', column: 'is_joint', sql: 'ALTER TABLE accounts ADD COLUMN is_joint INTEGER DEFAULT 0' },
+      { table: 'accounts', column: 'last_rollover_at', sql: 'ALTER TABLE accounts ADD COLUMN last_rollover_at DATETIME' },
+      { table: 'accounts', column: 'payment_account_id', sql: 'ALTER TABLE accounts ADD COLUMN payment_account_id TEXT' },
+      { table: 'accounts', column: 'is_reserve', sql: 'ALTER TABLE accounts ADD COLUMN is_reserve INTEGER NOT NULL DEFAULT 0' },
+      { table: 'accounts', column: 'parent_account_id', sql: 'ALTER TABLE accounts ADD COLUMN parent_account_id TEXT DEFAULT NULL' },
+      { table: 'transactions', column: 'unbilled_offset', sql: 'ALTER TABLE transactions ADD COLUMN unbilled_offset REAL DEFAULT 0' },
+      { table: 'transactions', column: 'is_billed', sql: 'ALTER TABLE transactions ADD COLUMN is_billed INTEGER NOT NULL DEFAULT 0' },
+      { table: 'transactions', column: 'defer_to_next_statement', sql: 'ALTER TABLE transactions ADD COLUMN defer_to_next_statement INTEGER NOT NULL DEFAULT 0' },
+      { table: 'transactions', column: 'reimbursement_id', sql: 'ALTER TABLE transactions ADD COLUMN reimbursement_id TEXT' },
+      { table: 'transactions', column: 'billed_statement_date', sql: 'ALTER TABLE transactions ADD COLUMN billed_statement_date TEXT' },
+      { table: 'transactions', column: 'pair_tx_id', sql: 'ALTER TABLE transactions ADD COLUMN pair_tx_id TEXT' },
+      { table: 'transactions', column: 'updated_at', sql: 'ALTER TABLE transactions ADD COLUMN updated_at DATETIME DEFAULT NULL' },
+      { table: 'recurring_items', column: 'month_of_cycle', sql: 'ALTER TABLE recurring_items ADD COLUMN month_of_cycle INTEGER NOT NULL DEFAULT 1' },
+      { table: 'recurring_items', column: 'is_shared', sql: 'ALTER TABLE recurring_items ADD COLUMN is_shared INTEGER NOT NULL DEFAULT 0' },
+      { table: 'recurring_items', column: 'category', sql: "ALTER TABLE recurring_items ADD COLUMN category TEXT NOT NULL DEFAULT '其他'" },
+      { table: 'sessions', column: 'dpop_jkt', sql: 'ALTER TABLE sessions ADD COLUMN dpop_jkt TEXT' },
+      { table: 'sessions', column: 'scope', sql: "ALTER TABLE sessions ADD COLUMN scope TEXT NOT NULL DEFAULT 'full'" },
+      { table: 'sessions', column: 'resource', sql: 'ALTER TABLE sessions ADD COLUMN resource TEXT' },
+      { table: 'sessions', column: 'client_name', sql: 'ALTER TABLE sessions ADD COLUMN client_name TEXT' },
+      { table: 'oauth_codes', column: 'resource', sql: 'ALTER TABLE oauth_codes ADD COLUMN resource TEXT' },
+      { table: 'oauth_codes', column: 'client_name', sql: 'ALTER TABLE oauth_codes ADD COLUMN client_name TEXT' },
+      { table: 'oauth_tx', column: 'resource', sql: 'ALTER TABLE oauth_tx ADD COLUMN resource TEXT' },
+      { table: 'oauth_tx', column: 'client_name', sql: 'ALTER TABLE oauth_tx ADD COLUMN client_name TEXT' },
+      { table: 'webauthn_challenges', column: 'used_at', sql: 'ALTER TABLE webauthn_challenges ADD COLUMN used_at INTEGER' },
     ];
-    for (const sql of alterStmts) {
-      try { await db.prepare(sql).run(); } catch {}
+    const tablesToInspect = Array.from(new Set(alterSpecs.map((s) => s.table)));
+    let missingAlters: string[] = [];
+    try {
+      const pragmaResults = (await db.batch(
+        tablesToInspect.map((t) => db.prepare(`PRAGMA table_info(${t})`))
+      )) as Array<{ results?: Array<{ name: string }> }>;
+      const colsByTable = new Map<string, Set<string>>();
+      tablesToInspect.forEach((t, idx) => {
+        const cols = new Set<string>((pragmaResults[idx]?.results || []).map((r) => r.name));
+        colsByTable.set(t, cols);
+      });
+      missingAlters = alterSpecs
+        .filter((spec) => !colsByTable.get(spec.table)?.has(spec.column))
+        .map((spec) => spec.sql);
+    } catch {
+      missingAlters = alterSpecs.map((spec) => spec.sql);
+    }
+    if (missingAlters.length > 0) {
+      try {
+        await db.batch(missingAlters.map((sql) => db.prepare(sql)));
+      } catch {
+        for (const sql of missingAlters) {
+          try { await db.prepare(sql).run(); } catch {}
+        }
+      }
     }
 
     // 3. 舊表 CHECK / UNIQUE 約束檢查（僅當確實為舊版結構時才重建）
@@ -336,10 +353,4 @@ export async function ensureSchemaReady(db: any): Promise<void> {
     }
 
     verifiedDbs.add(key);
-  })().finally(() => {
-    pendingChecks.delete(key);
-  });
-
-  pendingChecks.set(key, promise);
-  await promise;
 }
